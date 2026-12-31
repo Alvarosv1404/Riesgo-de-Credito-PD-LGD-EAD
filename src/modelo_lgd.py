@@ -278,11 +278,12 @@ def _rmse(y: np.ndarray, p: np.ndarray) -> float:
     return float(np.sqrt(mean_squared_error(y, p)))
 
 
-def metricas_lgd(y: np.ndarray, p: np.ndarray) -> dict[str, float]:
+def metricas_lgd(y: np.ndarray, p: np.ndarray, prefijo: str = "lgd") -> dict[str, float]:
     """RMSE, MAE, sesgo (predicha - observada) y R² sobre la escala [0, 1].
 
     R² = 1 - MSE / Var(y_test): mide la mejora frente a la media DE LA PRUEBA
     (que el modelo no conoce); por eso la media de entrenamiento sale levemente < 0.
+    `prefijo` nombra las columnas (se reutiliza para la EAD de la Fase 5).
     """
     y = np.asarray(y, dtype=float)
     p = np.clip(np.asarray(p, dtype=float), 0.0, 1.0)
@@ -291,8 +292,8 @@ def metricas_lgd(y: np.ndarray, p: np.ndarray) -> dict[str, float]:
         "n": len(y),
         "rmse": round(float(np.sqrt(mse)), 5),
         "mae": round(float(mean_absolute_error(y, p)), 5),
-        "lgd_predicha_media": round(float(p.mean()), 5),
-        "lgd_observada_media": round(float(y.mean()), 5),
+        f"{prefijo}_predicha_media": round(float(p.mean()), 5),
+        f"{prefijo}_observada_media": round(float(y.mean()), 5),
         "sesgo_pp": round(100 * float(p.mean() - y.mean()), 3),
         "r2": round(1 - mse / float(np.var(y)), 5),
         "corr_spearman": round(
@@ -323,19 +324,28 @@ def bootstrap_mejora_rmse(
 
 
 def tabla_segmentos(
-    df: pd.DataFrame, variable: str, predicciones: dict[str, np.ndarray], n_min: int = 100
+    df: pd.DataFrame,
+    variable: str,
+    predicciones: dict[str, np.ndarray],
+    n_min: int = 100,
+    objetivo: str = "lgd",
 ) -> pd.DataFrame:
-    """LGD observada vs predicha por segmento (grado, plazo, propósito)."""
-    tmp = df[[variable, "lgd"]].copy()
+    """Objetivo observado vs predicho por segmento (grado, plazo, propósito)."""
+    tmp = df[[variable, objetivo]].copy()
     tmp[variable] = tmp[variable].astype("string")
     for nombre, p in predicciones.items():
         tmp[f"pred_{nombre}"] = p
+    extra = (
+        {"pct_lgd_100": (objetivo, lambda s: round(100 * (s >= UMBRAL_LGD_100).mean(), 2))}
+        if objetivo == "lgd"
+        else {}
+    )
     tabla = (
         tmp.groupby(variable, dropna=False)
         .agg(
-            n=("lgd", "size"),
-            lgd_observada=("lgd", "mean"),
-            pct_lgd_100=("lgd", lambda s: round(100 * (s >= UMBRAL_LGD_100).mean(), 2)),
+            n=(objetivo, "size"),
+            **{f"{objetivo}_observada": (objetivo, "mean")},
+            **extra,
             **{f"pred_{k}": (f"pred_{k}", "mean") for k in predicciones},
         )
         .round(4)
@@ -343,15 +353,22 @@ def tabla_segmentos(
     )
     tabla = tabla.loc[tabla["n"] >= n_min].copy()
     for k in predicciones:
-        tabla[f"diff_{k}_pp"] = (100 * (tabla[f"pred_{k}"] - tabla["lgd_observada"])).round(2)
+        tabla[f"diff_{k}_pp"] = (
+            100 * (tabla[f"pred_{k}"] - tabla[f"{objetivo}_observada"])
+        ).round(2)
     return tabla
 
 
 # ---------------------------------------------------------------------------
 # Entrenamiento de una variante (36m o todos los plazos)
 # ---------------------------------------------------------------------------
-def ejecutar_variante(defaults: pd.DataFrame, solo_36m: bool) -> dict[str, object]:
-    """Elige hiperparámetros con 2012->2013, reentrena 2012-2013 y evalúa 2014-2015."""
+def ejecutar_variante(
+    defaults: pd.DataFrame, solo_36m: bool, objetivo: str = "lgd"
+) -> dict[str, object]:
+    """Elige hiperparámetros con 2012->2013, reentrena 2012-2013 y evalúa 2014-2015.
+
+    `objetivo` es la columna en [0, 1] a modelar ("lgd" o "ead_ratio" en la Fase 5).
+    """
     nombre = "36m" if solo_36m else "todos_plazos"
     base = defaults.loc[defaults["term"].astype("string") == PLAZO_36] if solo_36m else defaults
     variables = variables_lgd(solo_36m)
@@ -360,10 +377,10 @@ def ejecutar_variante(defaults: pd.DataFrame, solo_36m: bool) -> dict[str, objec
     valid = base.loc[base["anio_originacion"] == ANIO_VALIDACION]
     train = base.loc[base["anio_originacion"] <= ANIO_CORTE_MADURO]
     test = base.loc[base["anio_originacion"] > ANIO_CORTE_MADURO]
-    y_aj, y_va = ajuste["lgd"].to_numpy(float), valid["lgd"].to_numpy(float)
-    y_tr, y_te = train["lgd"].to_numpy(float), test["lgd"].to_numpy(float)
+    y_aj, y_va = ajuste[objetivo].to_numpy(float), valid[objetivo].to_numpy(float)
+    y_tr, y_te = train[objetivo].to_numpy(float), test[objetivo].to_numpy(float)
     print(
-        f"\n[{nombre}] ajuste 2012: {len(ajuste):,} | valid 2013: {len(valid):,} | "
+        f"\n[{objetivo} | {nombre}] ajuste 2012: {len(ajuste):,} | valid 2013: {len(valid):,} | "
         f"train 2012-13: {len(train):,} | test OOT 2014-15: {len(test):,} | "
         f"{len(variables)} predictoras ex-ante"
     )
@@ -408,7 +425,7 @@ def ejecutar_variante(defaults: pd.DataFrame, solo_36m: bool) -> dict[str, objec
     }
     filas_met = []
     for modelo, p in pred_test.items():
-        fila = {"variante": nombre, "modelo": modelo, **metricas_lgd(y_te, p)}
+        fila = {"variante": nombre, "modelo": modelo, **metricas_lgd(y_te, p, prefijo=objetivo)}
         if modelo != "media":
             fila.update(bootstrap_mejora_rmse(y_te, p, pred_test["media"]))
         filas_met.append(fila)

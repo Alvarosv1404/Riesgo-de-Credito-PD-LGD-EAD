@@ -1,0 +1,2 @@
+metodo,n_con_pago,n_sin_pago_excluidos,n,rmse,mae,ead_ratio_predicha_media,ead_ratio_observada_media,sesgo_pp,r2,corr_spearman,pct_real_mayor_que_teorico,pct_real_menor_que_teorico
+"tabla de amortizacion con mes del default conocido (ex-post, solo diagnostico)",64154,293,64154,0.05071,0.02058,0.56212,0.57651,-1.439,0.9544,0.9844,40.86,51.3

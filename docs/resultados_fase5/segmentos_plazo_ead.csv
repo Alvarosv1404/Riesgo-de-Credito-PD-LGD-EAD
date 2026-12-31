@@ -1,0 +1,3 @@
+muestra,term,n,ead_ratio_observada,pred_media,pred_logit_fraccional,pred_lgbm,diff_media_pp,diff_logit_fraccional_pp,diff_lgbm_pp
+"validacion 2013 (entrena 2012), todos los plazos",36 months,12378,0.5774,0.6256,0.5978,0.5889,4.82,2.04,1.15
+"validacion 2013 (entrena 2012), todos los plazos",60 months,8646,0.6913,0.6256,0.6906,0.695,-6.57,-0.07,0.37

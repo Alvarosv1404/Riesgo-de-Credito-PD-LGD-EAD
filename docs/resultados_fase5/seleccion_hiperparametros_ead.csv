@@ -1,0 +1,27 @@
+variante,modelo,parametros,rmse_valid_2013
+36m,logit_fraccional,"{""reg_l2"": 0.0001}",0.24807
+36m,logit_fraccional,"{""reg_l2"": 0.001}",0.24312
+36m,logit_fraccional,"{""reg_l2"": 0.01}",0.24052
+36m,logit_fraccional,"{""reg_l2"": 0.1}",0.23951
+36m,lgbm,"{""n_estimators"": 100, ""num_leaves"": 7, ""min_child_samples"": 200}",0.23992
+36m,lgbm,"{""n_estimators"": 100, ""num_leaves"": 7, ""min_child_samples"": 500}",0.24003
+36m,lgbm,"{""n_estimators"": 100, ""num_leaves"": 15, ""min_child_samples"": 200}",0.24006
+36m,lgbm,"{""n_estimators"": 100, ""num_leaves"": 15, ""min_child_samples"": 500}",0.24003
+36m,lgbm,"{""n_estimators"": 300, ""num_leaves"": 7, ""min_child_samples"": 200}",0.24091
+36m,lgbm,"{""n_estimators"": 300, ""num_leaves"": 7, ""min_child_samples"": 500}",0.24068
+36m,lgbm,"{""n_estimators"": 300, ""num_leaves"": 15, ""min_child_samples"": 200}",0.242
+36m,lgbm,"{""n_estimators"": 300, ""num_leaves"": 15, ""min_child_samples"": 500}",0.24073
+36m,media,{},0.24312
+todos_plazos,logit_fraccional,"{""reg_l2"": 0.0001}",0.23431
+todos_plazos,logit_fraccional,"{""reg_l2"": 0.001}",0.23139
+todos_plazos,logit_fraccional,"{""reg_l2"": 0.01}",0.23007
+todos_plazos,logit_fraccional,"{""reg_l2"": 0.1}",0.23078
+todos_plazos,lgbm,"{""n_estimators"": 100, ""num_leaves"": 7, ""min_child_samples"": 200}",0.22997
+todos_plazos,lgbm,"{""n_estimators"": 100, ""num_leaves"": 7, ""min_child_samples"": 500}",0.23001
+todos_plazos,lgbm,"{""n_estimators"": 100, ""num_leaves"": 15, ""min_child_samples"": 200}",0.23003
+todos_plazos,lgbm,"{""n_estimators"": 100, ""num_leaves"": 15, ""min_child_samples"": 500}",0.22999
+todos_plazos,lgbm,"{""n_estimators"": 300, ""num_leaves"": 7, ""min_child_samples"": 200}",0.22988
+todos_plazos,lgbm,"{""n_estimators"": 300, ""num_leaves"": 7, ""min_child_samples"": 500}",0.22978
+todos_plazos,lgbm,"{""n_estimators"": 300, ""num_leaves"": 15, ""min_child_samples"": 200}",0.23075
+todos_plazos,lgbm,"{""n_estimators"": 300, ""num_leaves"": 15, ""min_child_samples"": 500}",0.23009
+todos_plazos,media,{},0.24014
