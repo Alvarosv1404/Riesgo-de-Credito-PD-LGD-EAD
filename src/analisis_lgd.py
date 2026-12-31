@@ -5,7 +5,8 @@ Ejecutar: python -m src.analisis_lgd
 Salidas:
 - docs/resultados_fase4/*.csv   (tablas verificadas)
 - docs/graficos/fase4/*.png     (histograma bimodal y evolución por cohorte)
-- models/lgd_parametros.json    (estimación puntual para la Fase 5)
+- models/lgd_descriptivo.json   (estadísticos descriptivos; el parámetro final
+                                  para EL lo fija `python -m src.modelo_lgd`)
 """
 from __future__ import annotations
 
@@ -60,7 +61,9 @@ def main() -> dict[str, float]:
         ),
     }
     MODELOS_DIR.mkdir(parents=True, exist_ok=True)
-    (MODELOS_DIR / "lgd_parametros.json").write_text(
+    # Solo estadísticos descriptivos; el parámetro final para EL lo define
+    # `modelo_lgd.py` en `lgd_parametros.json` tras el análisis de censura.
+    (MODELOS_DIR / "lgd_descriptivo.json").write_text(
         json.dumps(parametros, indent=2, ensure_ascii=False), encoding="utf-8"
     )
 

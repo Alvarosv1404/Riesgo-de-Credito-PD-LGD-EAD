@@ -1,0 +1,6 @@
+muestra_estimacion,n,meses_cobranza_mediana,lgd_media,pct_lgd_100,pct_settlement_diagnostico,diff_vs_madura_pp,efecto_en_EL_pct
+madura 2012-2013 (oficial),18281,52.0,0.89059,10.09,5.9,0.0,0.0
+reciente 2014-2015 (censurada),64447,28.0,0.89085,27.07,12.95,0.026,0.029
+todas 2012-2015 (pool),82728,32.0,0.89079,23.32,11.39,0.02,0.022
+2014-2015 con >36 meses de cobranza,14632,41.0,0.88921,26.51,6.12,-0.139,-0.156
+2014-2015 con <=24 meses de cobranza,23234,18.0,0.88093,32.75,21.2,-0.966,-1.085
