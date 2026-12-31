@@ -1,0 +1,11 @@
+{
+  "semilla": 42,
+  "muestra": "solo defaults (Charged Off / Default), 2012-2015 madurados",
+  "n_default": 94115,
+  "formula": "LGD = 1 - max(recoveries - collection_recovery_fee, 0) / max(funded_amnt - total_rec_prncp, 0)",
+  "lgd_puntual": 0.8902,
+  "lgd_mediana": 0.9134,
+  "tasa_recuperacion_media": 0.1098,
+  "pct_lgd_100": 22.21,
+  "nota": "LGD puntual para EL = PD * LGD * EAD; debt_settlement_flag es ex-post y NO puede usarse al otorgar el crédito."
+}

@@ -1,0 +1,5 @@
+variante,lgd_medio,lgd_mediano,tasa_recuperacion_media
+oficial: (recoveries - fee) / (funded_amnt - total_rec_prncp),0.8902,0.9134,0.1098
+sin descontar collection_recovery_fee,0.8695,0.8946,0.1305
+denominador = funded_amnt (sin restar amortización),0.9362,0.9507,0.0638
+sin fee y denominador = funded_amnt,0.9246,0.9424,0.0754
