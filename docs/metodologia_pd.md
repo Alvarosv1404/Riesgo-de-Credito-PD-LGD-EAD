@@ -122,3 +122,70 @@ Brier en 2015: **0.12351 → 0.12320** (Platt) / 0.12323 (intercepto); AUC sin c
 **Modelo propio útil = B.** Caja Huancayo o Caja Arequipa no tienen el `grade` de Lending Club: tienen buró, ingresos, DTI, plazo, cuota y consultas. B (AUC 0.6359 scorecard / 0.6665 LightGBM) es el punto de partida honesto y demuestra señal propia; A queda como benchmark de mercado. **Recomendación regulatoria (SBS / Basilea):** scorecard B para la PD oficial (lineal, monotónica, puntos auditables) con `lgbm_B` como *challenger* y SHAP para explicaciones; antes de desplegar: depurar duplicados (ya hecho), entrenar sobre la población objetivo sin el artefacto de `term` y recalibrar con cohorte reciente.
 
 **Artefactos:** tablas en `docs/resultados_fase3/`, gráficos en `docs/graficos/fase3/`, modelos en `models/`. Reproducir: `python -m src.entrenar_pd` (`SEED = 42`).
+
+## 8. Extensión: PD entrenada SOLO con préstamos a 36 meses
+
+El CSI (sección 5) mostró que `term` explicaba casi todo el PSI de las scorecards. Como **todo el test 2014–2015 ya era 100% a 36 meses** por el filtro de madurez, la solución limpia es restringir también el entrenamiento a 36 meses y eliminar `term` de las predictoras: así train y test comparten exactamente el mismo producto (`src/entrenar_pd_36m.py`).
+
+| Partición 36m | n | Default | Variables A / B |
+|---|---:|---:|---:|
+| Train 2012–2013 | 143,892 | 12.7047% | 23 / 20 (sin `term`) |
+| Test OOT 2014–2015 | 445,596 | 14.4631% | 23 / 20 (sin `term`) |
+
+Antes de entrenar se verifica de nuevo `VARIABLES_PERMITIDAS_PD ∩ VARIABLES_FUGA = ∅`. Los modelos se guardan con sufijo `_36m` (`scorecard_A_36m`, `scorecard_B_36m`, `lgbm_A_36m`, `lgbm_B_36m`, `metadatos_pd_36m`) y las tablas/gráficos en `docs/resultados_fase3/36m/` y `docs/graficos/fase3/36m/`, **sin sobrescribir** los de todos los plazos. `scorecard_B_36m` seleccionó 7 variables por IV: `fico_range_low`, `annual_inc`, `mort_acc`, `dti`, `home_ownership`, `inq_last_6mths`, `revol_util`.
+
+### 8.1 Comparación todos los plazos vs solo 36 meses (`comparacion_todos_vs_36m.csv`)
+
+| Modelo | AUC | Gini | KS | Brier | PSI train→test | Δ PSI vs todos |
+|---|---:|---:|---:|---:|---:|---:|
+| `scorecard_A` | 0.6739 | 0.3478 | 0.2540 | 0.11898 | 0.3513 | — |
+| `scorecard_A_36m` | 0.6745 | 0.3490 | 0.2527 | 0.11910 | **0.0573** | **−0.2940** |
+| `scorecard_B` | 0.6359 | 0.2718 | 0.1950 | 0.12052 | 0.4087 | — |
+| `scorecard_B_36m` | 0.6397 | 0.2794 | 0.2001 | 0.12032 | **0.0014** | **−0.4073** |
+| `lgbm_A` | 0.6806 | 0.3611 | 0.2621 | 0.11827 | 0.2372 | — |
+| `lgbm_A_36m` | 0.6802 | 0.3604 | 0.2608 | 0.11827 | **0.0303** | **−0.2069** |
+| `lgbm_B` | 0.6665 | 0.3329 | 0.2414 | 0.11868 | 0.1589 | — |
+| `lgbm_B_36m` | 0.6663 | 0.3325 | 0.2389 | 0.11872 | **0.0002** | **−0.1587** |
+
+**Respuesta directa: sí, el PSI cae drásticamente** (de 0.41 → 0.0014 en la scorecard B; de 0.16 → 0.0002 en `lgbm_B`), confirmando que el PSI alto era el efecto de los 60 meses y no una deriva del solicitante. AUC/Gini/KS/Brier **prácticamente no cambian** (|Δ AUC| ≤ 0.0004): quitar `term` no cuesta poder predictivo en esta prueba porque la prueba ya no tenía 60 meses. Las cuatro versiones 36m quedan en zona **Estable (<0.10)**.
+
+### 8.2 Calibración por bandas comunes de PD (`comparacion_calibracion_bandas.csv`)
+
+Para comparar manzanas con manzanas se usan **quintiles comunes de PD** calculados sobre el mismo test con `scorecard_B` (no quintiles distintos de cada modelo):
+
+| Banda común | n | Default observado | PD `scorecard_B` | PD `scorecard_B_36m` | Diff todos | Diff 36m |
+|---|---:|---:|---:|---:|---:|---:|
+| Muy bajo | 89,122 | 6.56% | 6.07% | 6.13% | −0.49 pp | −0.43 pp |
+| Bajo | 89,117 | 10.99% | 9.63% | 9.53% | −1.36 pp | −1.46 pp |
+| Medio | 89,119 | 14.04% | 12.55% | 12.35% | −1.49 pp | −1.69 pp |
+| Alto | 89,120 | 17.50% | 15.61% | 15.56% | −1.89 pp | −1.94 pp |
+| Muy alto | 89,118 | 23.22% | 20.39% | 20.60% | −2.83 pp | −2.62 pp |
+
+**Lección importante:** quitar el efecto de los 60 meses arregla la **estabilidad (PSI)**, pero **no arregla la calibración**: ambas versiones subpredicen ~0.4–2.8 pp frente a 2014–2015. La razón es la tasa base de entrenamiento: 12.70% en 2012–13 36m vs 14.46% en 2014–15. Por eso la recalibración sigue siendo obligatoria.
+
+### 8.3 CSI de la versión 36m (`36m/csi_variables.csv`)
+
+`term` ya no aparece. Quedan cambios reales de política/captura de datos, pero de menor impacto en el puntaje: `mort_acc` 0.45236 (`NA` 4.19% → 0.00%), `int_rate` 0.22357, `verification_status` 0.17338 (`Source Verified` 21.43% → 40.39%); FICO, ingreso, DTI y `revol_util` estables (<0.05). **Advertencia honesta:** `mort_acc` entra en `scorecard_B_36m` y su caja `NA` desaparece en test; por eso conviene vigilar su CSI en monitoreo mensual aunque el PSI agregado sea 0.0014.
+
+### 8.4 Recalibración 2014 → 2015 de `scorecard_B_36m` (`36m/recalibracion_bandas_B_2015_36m.csv`)
+
+Misma regla temporal estricta: Platt ajustado **solo con 2014** (default 13.73%) → `a = 0.98532`, `b = 0.03261` (intercepto `delta = 0.05907`), evaluado en **2015 intacto** (default 14.89%).
+
+| Banda (2015) | n | Observado | PD antes | PD después (Platt) | Diff antes | Diff después |
+|---|---:|---:|---:|---:|---:|---:|
+| Muy alto | 58,226 | 23.97% | 21.15% | 22.02% | −2.82 pp | −1.95 pp |
+| Alto | 55,398 | 18.18% | 15.28% | 16.04% | −2.90 pp | −2.14 pp |
+| Medio | 54,418 | 14.50% | 12.06% | 12.73% | −2.44 pp | −1.77 pp |
+| Bajo | 56,917 | 11.42% | 9.22% | 9.79% | −2.20 pp | −1.63 pp |
+| Muy bajo | 58,067 | 6.39% | 5.79% | 6.20% | −0.60 pp | −0.19 pp |
+
+Brier 2015: **0.12329 → 0.12302** (Platt) / 0.12301 (intercepto); AUC 0.6413 sin cambio. Igual que en la sección 6, la recalibración mejora pero no elimina la subestimación porque 2015 fue más riesgoso que 2014.
+
+### 8.5 Recomendación para la app (Fase 5)
+
+- **PD oficial: `scorecard_B_36m` + recalibración Platt 2014** — es la versión propia (sin `grade`/`sub_grade`/`int_rate`), lineal y auditable, con **PSI 0.0014** frente a la población objetivo real (36 meses) y AUC 0.6397.
+- **Challenger: `lgbm_B_36m`** — AUC 0.6663, PSI 0.0002, útil para comparar y explicar casos individuales con SHAP.
+- **A (`scorecard_A_36m`, `lgbm_A_36m`)** queda solo como benchmark del criterio de Lending Club, no para la app.
+- Al calcular `EL = PD × LGD × EAD`, usar la PD **recalibrada** y documentar el monitoreo mensual de PSI/CSI por variable (en especial `mort_acc`) y la revisión anual de la calibración con la cohorte más reciente.
+
+Reproducir esta extensión: `python -m src.entrenar_pd_36m` (`SEED = 42`).

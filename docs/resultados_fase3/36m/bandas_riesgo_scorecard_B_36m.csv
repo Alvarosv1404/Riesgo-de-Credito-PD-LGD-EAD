@@ -1,0 +1,6 @@
+banda,n_train,tasa_default_train,n_test,tasa_default_test,pd_predicha_test
+Muy alto,28779,0.2109,94689,0.2317,0.2119
+Alto,28778,0.1524,88470,0.174,0.1528
+Medio,28778,0.123,85601,0.14,0.1206
+Bajo,28779,0.0928,88151,0.109,0.0922
+Muy bajo,28778,0.0561,88685,0.0623,0.058

@@ -1,0 +1,24 @@
+variable,n_cajas,csi,interpretacion,caja_mayor_cambio,pct_train_mayor,pct_test_mayor,contrib_mayor
+mort_acc,6,0.45236,Cambio significativo (>=0.25): recalibrar / revisar,NA,0.0419,0.0,0.44561
+int_rate,10,0.22357,Cambio moderado (0.10-0.25): monitorear,"[-inf, 7.90)",0.093,0.2022,0.08482
+verification_status,3,0.17338,Cambio moderado (0.10-0.25): monitorear,Source Verified,0.2143,0.4039,0.1201
+revol_util,11,0.0471,Estable (<0.10),"[25.00, 36.80)",0.0995,0.1358,0.01131
+sub_grade,9,0.03726,Estable (<0.10),B3,0.0985,0.0669,0.01222
+fico_range_low,10,0.03604,Estable (<0.10),"[-inf, 665.00)",0.0672,0.1041,0.01613
+grade,5,0.03294,Estable (<0.10),B,0.397,0.3258,0.01404
+dti,10,0.0326,Estable (<0.10),"[27.31, inf)",0.1002,0.1565,0.02512
+revol_bal,10,0.02605,Estable (<0.10),"[-inf, 3808.00)",0.0999,0.1378,0.01217
+installment,10,0.02411,Estable (<0.10),"[747.88, inf)",0.1009,0.1257,0.00542
+emp_length,11,0.02337,Estable (<0.10),6 years,0.0642,0.0435,0.00803
+inq_last_6mths,3,0.02302,Estable (<0.10),"[2.00, inf)",0.2014,0.1492,0.01567
+open_acc,10,0.0207,Estable (<0.10),"[17.00, inf)",0.112,0.1584,0.01607
+delinq_2yrs,2,0.01932,Estable (<0.10),"[1.00, inf)",0.1549,0.2083,0.01583
+loan_amnt,10,0.01879,Estable (<0.10),"[22500.00, inf)",0.1,0.13,0.00787
+home_ownership,4,0.00859,Estable (<0.10),OWN,0.0854,0.1084,0.00548
+total_acc,10,0.00791,Estable (<0.10),"[39.00, inf)",0.1045,0.1283,0.0049
+annual_inc,10,0.00739,Estable (<0.10),"[116000.00, inf)",0.1006,0.1238,0.00482
+application_type,1,0.00337,Estable (<0.10),Resto de categorías,0.0,0.0005,0.00337
+purpose,4,0.00168,Estable (<0.10),Resto de categorías,0.1322,0.1195,0.00129
+earliest_cr_line,1,0.0,Estable (<0.10),Resto de categorías,1.0,1.0,0.0
+pub_rec,1,0.0,Estable (<0.10),"[-inf, inf)",1.0,1.0,0.0
+pub_rec_bankruptcies,1,0.0,Estable (<0.10),"[-inf, inf)",1.0,1.0,0.0

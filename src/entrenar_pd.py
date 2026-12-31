@@ -55,9 +55,11 @@ def preparar_particion() -> tuple[pd.DataFrame, pd.DataFrame, list[str], list[st
     return train, test, vars_a, vars_b
 
 
-def _guardar_csv(df: pd.DataFrame, nombre: str) -> Path:
-    RESULTADOS_DIR.mkdir(parents=True, exist_ok=True)
-    ruta = RESULTADOS_DIR / nombre
+def _guardar_csv(
+    df: pd.DataFrame, nombre: str, directorio: Path = RESULTADOS_DIR
+) -> Path:
+    directorio.mkdir(parents=True, exist_ok=True)
+    ruta = directorio / nombre
     df.to_csv(ruta, index=False, encoding="utf-8")
     return ruta
 
@@ -68,6 +70,7 @@ def evaluar_modelo(
     p_train: np.ndarray,
     y_test: pd.Series,
     p_test: np.ndarray,
+    directorio_salida: Path = RESULTADOS_DIR,
 ) -> pd.DataFrame:
     """Calcula métricas OOT, corte justificado en train, calibración y PSI."""
     corte = metricas.corte_youden(y_train, p_train)
@@ -83,8 +86,12 @@ def evaluar_modelo(
     fila["psi_train_vs_test"] = round(psi_valor, 4)
     fila["psi_interpretacion"] = metricas.interpretar_psi(psi_valor)
 
-    _guardar_csv(psi_tabla, f"psi_{nombre}.csv")
-    _guardar_csv(metricas.tabla_calibracion(y_test, p_test), f"calibracion_{nombre}.csv")
+    _guardar_csv(psi_tabla, f"psi_{nombre}.csv", directorio_salida)
+    _guardar_csv(
+        metricas.tabla_calibracion(y_test, p_test),
+        f"calibracion_{nombre}.csv",
+        directorio_salida,
+    )
     return pd.DataFrame([fila])
 
 
@@ -142,6 +149,7 @@ def calcular_csi(
     test: pd.DataFrame,
     y_train: pd.Series,
     variables: list[str],
+    directorio_salida: Path = RESULTADOS_DIR,
 ) -> pd.DataFrame:
     """CSI de cada predictora: qué variable cambió más entre 2012-13 y 2014-15."""
     filas = []
@@ -173,9 +181,9 @@ def calcular_csi(
         .sort_values("csi", ascending=False)
         .reset_index(drop=True)
     )
-    _guardar_csv(tabla_csi, "csi_variables.csv")
+    _guardar_csv(tabla_csi, "csi_variables.csv", directorio_salida)
     for var in tabla_csi["variable"].head(3):
-        _guardar_csv(detalles[var], f"csi_detalle_{var}.csv")
+        _guardar_csv(detalles[var], f"csi_detalle_{var}.csv", directorio_salida)
     return tabla_csi
 
 
@@ -201,12 +209,12 @@ def recalibrar_scorecard_b(
     y_test: pd.Series,
     p_test: np.ndarray,
     bandas_test: pd.Series,
+    resultados_dir: Path = RESULTADOS_DIR,
+    graficos_dir: Path = GRAFICOS_DIR,
+    sufijo: str = "",
+    etiqueta_modelo: str = "scorecard B",
 ) -> dict[str, object]:
-    """Calibra Platt con 2014 y evalúa en 2015 (sin tocar etiquetas de 2015).
-
-    También calcula Platt ajustado solo con train 2012-2013 para mostrar que,
-    sin cohorte reciente etiquetada, la recalibración no corrige el desplazamiento.
-    """
+    """Calibra Platt con 2014 y evalúa en 2015 (sin tocar etiquetas de 2015)."""
     es_2014 = (test["anio_originacion"] == 2014).to_numpy()
     es_2015 = (test["anio_originacion"] == 2015).to_numpy()
     y_2014, y_2015 = y_test.to_numpy()[es_2014], y_test.to_numpy()[es_2015]
@@ -221,7 +229,9 @@ def recalibrar_scorecard_b(
     tabla_bandas = calibracion.comparar_por_banda(
         bandas_2015, y_2015, p_2015, p_2015_platt
     )
-    _guardar_csv(tabla_bandas, "recalibracion_bandas_B_2015.csv")
+    _guardar_csv(
+        tabla_bandas, f"recalibracion_bandas_B_2015{sufijo}.csv", resultados_dir
+    )
     tabla_deciles = pd.DataFrame(
         {
             "pd_predicha": p_2015,
@@ -241,21 +251,33 @@ def recalibrar_scorecard_b(
         .round(4)
         .reset_index(drop=True)
     )
-    _guardar_csv(deciles, "recalibracion_deciles_B_2015.csv")
+    _guardar_csv(deciles, f"recalibracion_deciles_B_2015{sufijo}.csv", resultados_dir)
 
     fig, ax = plt.subplots(figsize=(9, 5))
     x = np.arange(len(tabla_bandas))
     ax.plot(x, tabla_bandas["tasa_observada"], "ko-", label="Observada 2015")
-    ax.plot(x, tabla_bandas["pd_predicha_antes"], "o--", color="#c53030", label="Predicha antes (scorecard B)")
-    ax.plot(x, tabla_bandas["pd_predicha_despues"], "o-", color="#2b6cb0", label="Predicha después (Platt 2014)")
+    ax.plot(
+        x, tabla_bandas["pd_predicha_antes"], "o--", color="#c53030",
+        label=f"Predicha antes ({etiqueta_modelo})",
+    )
+    ax.plot(
+        x, tabla_bandas["pd_predicha_despues"], "o-", color="#2b6cb0",
+        label="Predicha después (Platt 2014)",
+    )
     ax.set_xticks(x)
     ax.set_xticklabels(tabla_bandas["banda"])
     ax.set_ylabel("Tasa / PD")
-    ax.set_title("Recalibración de la scorecard B: ajuste en 2014, evaluación en 2015")
+    ax.set_title(
+        f"Recalibración de {etiqueta_modelo}: ajuste en 2014, evaluación en 2015"
+    )
     ax.legend(fontsize=9)
     ax.grid(True, alpha=0.3)
     fig.tight_layout()
-    fig.savefig(GRAFICOS_DIR / "06_recalibracion_B_2015.png")
+    graficos_dir.mkdir(parents=True, exist_ok=True)
+    nombre_grafico = (
+        "06_recalibracion_B_2015.png" if not sufijo else f"recalibracion_B_2015{sufijo}.png"
+    )
+    fig.savefig(graficos_dir / nombre_grafico)
     plt.close(fig)
 
     return {
