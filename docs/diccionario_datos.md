@@ -31,21 +31,34 @@ path = kagglehub.dataset_download("wordsforthewise/lending-club")
   2. Muévelo a `C:\Users\outsourcing_ti\.kaggle\kaggle.json` (crea la carpeta si no existe). No lo pegues aquí ni lo copies al repo.
   3. Alternativa sin archivo: en PowerShell, define `$env:KAGGLE_USERNAME` y `$env:KAGGLE_KEY` solo para tu sesión.
 
-## 2. Subconjunto de años y ahorro de memoria
+## 2. Subconjunto de años, madurez y ahorro de memoria
 
-Trabajamos con **`issue_d` entre 2012 y 2015** (4 cohortes / *vintages*):
+Trabajamos con **`issue_d` entre 2012 y 2015** (4 cohortes / *vintages*), **pero el año no basta**:
 
 - **Desde 2012**: varias columnas de buró (por ejemplo `mort_acc`) son casi 100% nulas antes de 2012.
-- **Hasta 2015**: el archivo es un *snapshot* a dic-2018. Un préstamo a 36 meses originado en 2015 ya terminó antes del corte, así que su resultado final es conocido. Los años 2016–2018 están **censurados a la derecha**: muchos préstamos seguían vigentes al corte y no sabemos si caerán en default (en Fase 2 veremos por qué eso contamina la etiqueta).
-- Este rango además permite una **partición temporal** limpia en la Fase 3: entrenar con 2012–2013 y probar *out-of-time* con 2014–2015.
+- **Hasta 2015**: 2016–2018 están **censurados a la derecha**: el archivo es un *snapshot* a dic-2018 y muchos préstamos de esos años seguían vigentes al corte, así que no sabemos si caerán en default (en Fase 2 veremos por qué eso contamina la etiqueta).
+- **Corrección importante (plazo de 60 meses):** un préstamo a 60 meses de 2014 o 2015 vence en 2019–2020, **después** del corte de dic-2018. Por eso la regla definitiva no es solo el año, sino:
+
+> **Conservar si `vencimiento_programado = mes_de_originación + plazo_en_meses ≤ 2018-12-31`.**
+
+| Año de originación | 36 meses | 60 meses |
+|---|---|---|
+| 2012 | conservar (vence ≤ 2018) | conservar (vence ≤ 2017) |
+| 2013 | conservar (vence ≤ 2018) | conservar (vence ≤ 2018) |
+| 2014 | conservar (vence ≤ 2017) | **excluir** (vence en 2019) |
+| 2015 | conservar (vence ≤ 2018) | **excluir** (vence en 2020) |
+
+Esta regla usa únicamente `issue_d` y `term` (conocidos **al otorgar**), nunca `loan_status`, así que **no introduce sesgo de selección**. La alternativa de filtrar solo préstamos ya cerrados (`Fully Paid` / `Charged Off`) sería engañosa: los préstamos malos suelen cerrarse antes por default, mientras que los buenos a 60 meses siguen vigentes, lo que inflaría la tasa de default observada.
+
+**Limitación documentada:** la partición temporal de la Fase 3 (entrenar 2012–2013, probar *out-of-time* 2014–2015) tendrá préstamos de 60 meses solo en entrenamiento; el desempeño sobre 60 meses no se valida en la muestra reciente.
 
 **Cómo ahorramos memoria al leer ~1.6 GB:**
 
 1. `usecols`: leemos solo las **41 columnas** que usaremos, de las 151 del CSV (~27%).
 2. `dtype`: columnas numéricas en `float32` (mitad de memoria que `float64`; para montos de hasta cientos de miles conserva precisión de centavos), texto como `string`, `id` como `string` para no fallar con las ~33 filas de pie de página.
-3. `chunksize=200_000` + filtro de año **dentro de cada bloque**: pandas nunca tiene las 2.3M filas completas en RAM, solo un bloque a la vez, y descarta de inmediato los años 2007–2011 y 2016–2018.
+3. `chunksize=200_000` + filtros de año **y de madurez dentro de cada bloque**: pandas nunca tiene las 2.3M filas completas en RAM, solo un bloque a la vez, y descarta de inmediato los años 2007–2011, 2016–2018 y los 60 meses no madurados.
 
-El resultado se guarda en `data/processed/prestamos_2012_2015.parquet` (Parquet comprimido con snappy), que las siguientes fases cargan en segundos.
+El resultado se guarda en `data/processed/prestamos_madurados_2012_2015.parquet` (Parquet comprimido con snappy), que las siguientes fases cargan en segundos.
 
 ## 3. Disponibilidad de las variables: `AL OTORGAR` vs `DESPUÉS`
 
@@ -60,6 +73,8 @@ Esta distinción es el corazón del proyecto. Un banco peruano (digamos, Caja Ar
 | `id` | Identificador único del préstamo | Se convierte a entero tras descartar filas de pie de página |
 | `issue_date` | Mes-año de originación (`issue_d` parseado) | Derivada de `issue_d` (`Mon-YYYY`); grano mensual |
 | `anio_originacion` | Año de originación (2012–2015) | Para partición temporal |
+| `plazo_meses` | Plazo programado en meses (36 o 60) | Derivada de `term` |
+| `fecha_vencimiento` | Mes de vencimiento programado | `issue_date + plazo_meses`; base del filtro de madurez |
 | `loan_amnt` | Monto solicitado (USD) | |
 | `funded_amnt` | Monto efectivamente financiado (USD) | Base de la exposición (EAD) |
 | `int_rate` | Tasa de interés anual (%) | Fijada por LC; está relacionada con `grade` |
@@ -116,4 +131,4 @@ Esta distinción es el corazón del proyecto. Un banco peruano (digamos, Caja Ar
 python -m src.descarga
 ```
 
-El archivo procesado queda en `data/processed/prestamos_2012_2015.parquet`, ignorado por Git. Para volver a generarlo: `python -c "from src.descarga import preparar_datos; preparar_datos(forzar=True)"`.
+El archivo procesado queda en `data/processed/prestamos_madurados_2012_2015.parquet`, ignorado por Git. Para volver a generarlo: `python -c "from src.descarga import preparar_datos; preparar_datos(forzar=True)"`.

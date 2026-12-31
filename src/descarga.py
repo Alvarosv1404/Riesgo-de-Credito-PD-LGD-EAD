@@ -74,7 +74,8 @@ def preparar_datos(forzar: bool = False) -> Path:
     print(f"Archivo de aceptados (en caché de kagglehub): {ruta_csv}")
     print(
         f"Leyendo {len(datos.COLUMNAS_USAR)} columnas en bloques de "
-        f"{datos.CHUNKSIZE:,} filas; conservando años {datos.ANIOS_ORIGINACION}..."
+        f"{datos.CHUNKSIZE:,} filas; años {datos.ANIOS_ORIGINACION} y "
+        f"vencimiento programado <= {datos.FECHA_CORTE.date()}..."
     )
 
     fragmentos: list[pd.DataFrame] = []
@@ -94,6 +95,9 @@ def preparar_datos(forzar: bool = False) -> Path:
             bloque["issue_d"].astype("string").str.slice(-4), errors="coerce"
         )
         bloque = bloque.loc[anio.isin(datos.ANIOS_ORIGINACION)].copy()
+        # Filtro de madurez aplicado YA en el bloque: descarta 60 meses de
+        # 2014-2015 antes de acumularlos en memoria.
+        bloque = datos.filtrar_madurados(bloque)
         filas_conservadas += len(bloque)
         if not bloque.empty:
             fragmentos.append(bloque)

@@ -16,15 +16,19 @@ import pandas as pd
 RAIZ = Path(__file__).resolve().parents[1]
 RUTA_RAW = RAIZ / "data" / "raw"
 RUTA_PROCESADO = RAIZ / "data" / "processed"
-ARCHIVO_PROCESADO = RUTA_PROCESADO / "prestamos_2012_2015.parquet"
+ARCHIVO_PROCESADO = RUTA_PROCESADO / "prestamos_madurados_2012_2015.parquet"
 
 # Criterio de años (ver docs/diccionario_datos.md):
 # - 2012 en adelante: los campos de buró más recientes (p. ej. mort_acc)
 #   están casi vacíos antes de 2012.
-# - Hasta 2015: el corte de la muestra es dic-2018, por lo que un préstamo
-#   a 36 meses originado en 2015 ya completó su plazo; 2016-2018 están
-#   censurados a la derecha (muchos aún vigentes al corte).
+# - Hasta 2015: 2016-2018 están censurados a la derecha (muchos préstamos
+#   aún vigentes al corte del archivo).
+# Además, NO basta con filtrar por año: un préstamo a 60 meses de 2014-2015
+# vence en 2019-2020, después del corte. Por eso `filtrar_madurados` aplica
+# la regla definitiva: vencimiento programado <= FECHA_CORTE.
 ANIOS_ORIGINACION: tuple[int, ...] = (2012, 2013, 2014, 2015)
+FECHA_CORTE = pd.Timestamp("2018-12-31")
+PLAZOS_MESES: dict[str, int] = {"36 months": 36, "60 months": 60}
 
 # Tamaño de cada bloque de lectura: nunca cargamos las 2.3M filas completas.
 CHUNKSIZE = 200_000
@@ -128,8 +132,49 @@ DTIPOS: dict[str, str] = {
 }
 
 
+def fecha_vencimiento(issue_date: pd.Series, term: pd.Series) -> tuple[pd.Series, pd.Series]:
+    """Calcula el vencimiento programado a partir del mes de originación y el plazo.
+
+    Acepta `issue_d` como texto 'Mon-YYYY' o `issue_date` como datetime.
+    Como `issue_d` tiene grano mensual, el vencimiento cae el día 1 del mes
+    resultante. El cálculo es vectorizado (sin DateOffset fila por fila) para
+    no frenar la lectura por bloques.
+    """
+    if pd.api.types.is_datetime64_any_dtype(issue_date):
+        fecha_mes = issue_date.dt.strftime("%b-%Y")
+    else:
+        fecha_mes = issue_date.astype("string")
+    plazo_meses = term.astype("string").str.strip().map(PLAZOS_MESES).astype("Int16")
+    fecha = pd.to_datetime(fecha_mes, format="%b-%Y", errors="coerce")
+    total_meses = fecha.dt.year * 12 + (fecha.dt.month - 1) + plazo_meses
+    vencimiento = pd.to_datetime(
+        {
+            "year": (total_meses // 12).astype("Int64"),
+            "month": ((total_meses % 12) + 1).astype("Int64"),
+            "day": 1,
+        },
+        errors="coerce",
+    )
+    return plazo_meses, vencimiento
+
+
+def filtrar_madurados(
+    df: pd.DataFrame, fecha_corte: pd.Timestamp = FECHA_CORTE
+) -> pd.DataFrame:
+    """Conserva solo préstamos cuyo plazo programado venció antes del corte.
+
+    Acepta tanto `issue_d` (bloque crudo) como `issue_date` (ya parseado).
+    La decisión depende solo de datos conocidos AL OTORGAR (`issue_d`, `term`),
+    nunca de `loan_status`, así que no introduce sesgo de selección.
+    """
+    col_fecha = "issue_date" if "issue_date" in df.columns else "issue_d"
+    _, vencimiento = fecha_vencimiento(df[col_fecha], df["term"])
+    mascara = vencimiento.notna() & (vencimiento <= fecha_corte)
+    return df.loc[mascara].copy()
+
+
 def limpiar_tipos(df: pd.DataFrame) -> pd.DataFrame:
-    """Convierte tipos tras filtrar años, elimina filas de pie de página y duplicados."""
+    """Convierte tipos, elimina filas de pie de página/duplicados y aplica madurez."""
     df = df.copy()
 
     # `issue_d` viene como 'Mon-YYYY' (p. ej. 'Jan-2015').
@@ -145,6 +190,15 @@ def limpiar_tipos(df: pd.DataFrame) -> pd.DataFrame:
     for col in COLUMNAS_TEXTO & set(df.columns):
         if col != "id":
             df[col] = df[col].str.strip()
+
+    # Regla de madurez: elimina 60 meses de 2014-2015 (y plazos desconocidos)
+    # aunque hayan pasado el filtro de años, y guarda las columnas derivadas.
+    df["plazo_meses"], df["fecha_vencimiento"] = fecha_vencimiento(
+        df["issue_date"], df["term"]
+    )
+    df = df.loc[
+        df["fecha_vencimiento"].notna() & (df["fecha_vencimiento"] <= FECHA_CORTE)
+    ].copy()
 
     df = df.drop_duplicates(subset="id").sort_values("id").reset_index(drop=True)
     return df
