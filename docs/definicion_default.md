@@ -99,8 +99,11 @@ La lista completa de variables prohibidas como predictoras de PD está en `src/d
 | `total_pymnt`, `total_rec_prncp`, `total_rec_int`, `last_pymnt_amnt`, `last_pymnt_d` | Registran pagos ocurridos **después** del otorgamiento. Un préstamo que pagó mucho y a tiempo no caerá en default: usarlos es mirar el futuro. |
 | `recoveries`, `collection_recovery_fee`, `out_prncp` | Solo existen o cambian tras la mora/charge-off y la cobranza. `recoveries` **solo puede ser > 0 si ya hubo default**. |
 | `debt_settlement_flag`, `settlement_amount`, `settlement_percentage` | Variables de liquidación de deuda posteriores al default. |
-| `id`, `issue_date`, `anio_originacion`, `fecha_vencimiento` | Identificador o variables de cohorte/tiempo: memorizan el año en vez de aprender riesgo del solicitante y no generalizan *out-of-time*. |
+| `id`, `issue_d`, `issue_date`, `anio_originacion`, `fecha_vencimiento` | Identificador o variables de cohorte/tiempo: memorizan el año en vez de aprender riesgo del solicitante y no generalizan *out-of-time*. |
+| `plazo_meses` | Redundante con `term` (ya incluida como predictora); se excluye para evitar duplicidad. |
 | `addr_state` | Proxy geográfico burdo (riesgo de sesgo regional); solo se usa en EDA. |
+
+Tras estas exclusiones quedan **26 variables permitidas** para la Fase 3 (23 en la versión B, sin `grade`, `sub_grade`, `int_rate`).
 
 **Ejemplo de por qué sería hacer trampa:** al evaluar a un comerciante de Caja Arequipa en el momento de la solicitud, la caja conoce su DTI, ingreso y buró, **no** cuánto pagará ni cuánto recuperará el cobrador. Si entrenáramos la PD con `recoveries` o `total_rec_prncp`, el modelo "sabría" que hubo cobranza ⇒ hubo default ⇒ presentaría un AUC casi perfecto en el histórico y sería **inútil (y deshonesto) al aplicarlo a un solicitante nuevo**. En la Fase 3 habrá una comprobación explícita de que ninguna variable de `VARIABLES_FUGA` entra al modelo.
 

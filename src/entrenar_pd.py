@@ -1,0 +1,270 @@
+"""Orquestador de la Fase 3: entrena y evalúa scorecard y LightGBM out-of-time.
+
+Partición temporal:
+  Entrenamiento = originaciones 2012-2013 (estados finales)
+  Prueba OOT     = originaciones 2014-2015 (estados finales)
+
+Versiones A y B para medir el aporte propio del modelo:
+  A = todas las variables permitidas (incluye grade, sub_grade, int_rate)
+  B = solo información del solicitante (sin grade, sub_grade, int_rate)
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import joblib
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from sklearn.metrics import roc_curve
+
+from src import datos, default, explicabilidad, metricas, pd_ml, pd_scorecard, utils
+
+VARIABLES_LC: tuple[str, ...] = ("grade", "sub_grade", "int_rate")
+MODELS_DIR = datos.RAIZ / "models"
+RESULTADOS_DIR = datos.RAIZ / "docs" / "resultados_fase3"
+GRAFICOS_DIR = datos.RAIZ / "docs" / "graficos" / "fase3"
+ANIO_CORTE_TRAIN = 2013
+
+
+def preparar_particion() -> tuple[pd.DataFrame, pd.DataFrame, list[str], list[str]]:
+    """Carga el Parquet, etiqueta y verifica explícitamente que no haya fuga."""
+    df = default.definir_objetivo(datos.cargar_procesados())
+    vars_a = list(default.VARIABLES_PERMITIDAS_PD)
+    vars_b = [v for v in vars_a if v not in VARIABLES_LC]
+    for nombre, lista in (("A", vars_a), ("B", vars_b)):
+        filtradas = set(lista) & set(default.VARIABLES_FUGA)
+        if filtradas:
+            raise ValueError(f"FUGA DE INFORMACIÓN en versión {nombre}: {filtradas}")
+
+    train = df.loc[(df["anio_originacion"] <= ANIO_CORTE_TRAIN) & df["incluida_en_pd"]].copy()
+    test = df.loc[(df["anio_originacion"] > ANIO_CORTE_TRAIN) & df["incluida_en_pd"]].copy()
+    print(f"Train (2012-2013): {len(train):,} filas | default {train['es_default'].mean():.4%}")
+    print(f"Test OOT (2014-2015): {len(test):,} filas | default {test['es_default'].mean():.4%}")
+    print(f"Variables versión A: {len(vars_a)} | versión B (sin grading LC): {len(vars_b)}")
+    return train, test, vars_a, vars_b
+
+
+def _guardar_csv(df: pd.DataFrame, nombre: str) -> Path:
+    RESULTADOS_DIR.mkdir(parents=True, exist_ok=True)
+    ruta = RESULTADOS_DIR / nombre
+    df.to_csv(ruta, index=False, encoding="utf-8")
+    return ruta
+
+
+def evaluar_modelo(
+    nombre: str,
+    y_train: pd.Series,
+    p_train: np.ndarray,
+    y_test: pd.Series,
+    p_test: np.ndarray,
+) -> pd.DataFrame:
+    """Calcula métricas OOT, corte justificado en train, calibración y PSI."""
+    corte = metricas.corte_youden(y_train, p_train)
+    fila = {"modelo": nombre, **metricas.calcular_metricas(y_test, p_test)}
+    fila.update(
+        {
+            "corte_youden_train": round(corte["corte"], 5),
+            "youden_j_train": round(corte["youden_j"], 4),
+            **metricas.matriz_en_corte(y_test, p_test, corte["corte"]),
+        }
+    )
+    psi_valor, psi_tabla = metricas.psi(p_train, p_test)
+    fila["psi_train_vs_test"] = round(psi_valor, 4)
+    fila["psi_interpretacion"] = metricas.interpretar_psi(psi_valor)
+
+    _guardar_csv(psi_tabla, f"psi_{nombre}.csv")
+    _guardar_csv(metricas.tabla_calibracion(y_test, p_test), f"calibracion_{nombre}.csv")
+    return pd.DataFrame([fila])
+
+
+def graficar_roc(curvas: dict[str, tuple[np.ndarray, np.ndarray, float]], ruta: Path) -> None:
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    fig, ax = plt.subplots(figsize=(8, 7))
+    for nombre, (fpr, tpr, auc) in curvas.items():
+        ax.plot(fpr, tpr, label=f"{nombre} (AUC={auc:.4f})")
+    ax.plot([0, 1], [0, 1], "k--", linewidth=1, label="Azar")
+    ax.set_title("Curva ROC — prueba out-of-time (2014-2015)")
+    ax.set_xlabel("Tasa de falsos positivos (1 - especificidad)")
+    ax.set_ylabel("Sensibilidad (TPR)")
+    ax.legend(loc="lower right", fontsize=9)
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(ruta)
+    plt.close(fig)
+
+
+def graficar_calibracion(
+    tablas: dict[str, pd.DataFrame], ruta: Path
+) -> None:
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    fig, ax = plt.subplots(figsize=(8, 7))
+    for nombre, tabla in tablas.items():
+        ax.plot(tabla["pd_predicha"], tabla["tasa_observada"], "o-", label=nombre)
+    ax.plot([0, 0.5], [0, 0.5], "k--", linewidth=1, label="Calibración perfecta")
+    ax.set_title("Curva de calibración — prueba out-of-time (deciles)")
+    ax.set_xlabel("PD predicha media")
+    ax.set_ylabel("Tasa de default observada")
+    ax.legend(fontsize=9)
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(ruta)
+    plt.close(fig)
+
+
+def graficar_psi(tabla_metricas: pd.DataFrame, ruta: Path) -> None:
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    fig, ax = plt.subplots(figsize=(9, 4.5))
+    valores = tabla_metricas.set_index("modelo")["psi_train_vs_test"]
+    ax.bar(valores.index, valores.values, color="#2b6cb0")
+    ax.axhline(0.10, color="orange", linestyle="--", label="0.10 (estable)")
+    ax.axhline(0.25, color="red", linestyle="--", label="0.25 (cambio significativo)")
+    ax.set_title("PSI entre entrenamiento (2012-2013) y prueba (2014-2015)")
+    ax.set_ylabel("PSI")
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(ruta)
+    plt.close(fig)
+
+
+def main() -> pd.DataFrame:
+    np.random.seed(utils.SEED)
+    train, test, vars_a, vars_b = preparar_particion()
+    y_train = train["es_default"].astype(int)
+    y_test = test["es_default"].astype(int)
+
+    modelos: dict[str, object] = {}
+    predicciones_train: dict[str, np.ndarray] = {}
+    predicciones_test: dict[str, np.ndarray] = {}
+    filas_metricas: list[pd.DataFrame] = []
+    curvas_roc: dict[str, tuple[np.ndarray, np.ndarray, float]] = {}
+    tablas_cal: dict[str, pd.DataFrame] = {}
+
+    # --- Scorecard A (con grading de LendingClub) y B (solo solicitante) ---
+    for etiqueta, variables in (("scorecard_A", vars_a), ("scorecard_B", vars_b)):
+        sc = pd_scorecard.ScorecardPD().fit(train, y_train, variables)
+        p_tr = sc.predict_pd(train)
+        p_te = sc.predict_pd(test)
+        modelos[etiqueta] = sc
+        predicciones_train[etiqueta] = p_tr
+        predicciones_test[etiqueta] = p_te
+        filas_metricas.append(evaluar_modelo(etiqueta, y_train, p_tr, y_test, p_te))
+        fpr, tpr, _ = roc_curve(y_test, p_te)
+        curvas_roc[etiqueta] = (fpr, tpr, metricas.calcular_metricas(y_test, p_te)["auc"])
+        tablas_cal[etiqueta] = metricas.tabla_calibracion(y_test, p_te)
+        _guardar_csv(sc.tabla_puntos(), f"puntos_{etiqueta}.csv")
+        print(f"{etiqueta}: {len(sc.variables_)} variables seleccionadas por IV")
+
+    _guardar_csv(
+        modelos["scorecard_A"].iv_todas_.rename_axis("variable").reset_index(),
+        "iv_variables.csv",
+    )
+
+    # --- Benchmark LightGBM A y B ---
+    for etiqueta, variables in (("lgbm_A", vars_a), ("lgbm_B", vars_b)):
+        pipe = pd_ml.entrenar_lightgbm(train, y_train, variables)
+        p_tr = pipe.predict_proba(pd_ml.preparar_para_ml(train, variables))[:, 1]
+        p_te = pipe.predict_proba(pd_ml.preparar_para_ml(test, variables))[:, 1]
+        modelos[etiqueta] = pipe
+        predicciones_train[etiqueta] = p_tr
+        predicciones_test[etiqueta] = p_te
+        filas_metricas.append(evaluar_modelo(etiqueta, y_train, p_tr, y_test, p_te))
+        fpr, tpr, _ = roc_curve(y_test, p_te)
+        curvas_roc[etiqueta] = (fpr, tpr, metricas.calcular_metricas(y_test, p_te)["auc"])
+        tablas_cal[etiqueta] = metricas.tabla_calibracion(y_test, p_te)
+        print(f"{etiqueta}: entrenado")
+
+    tabla_metricas = pd.concat(filas_metricas, ignore_index=True)
+    _guardar_csv(tabla_metricas, "metricas_oot.csv")
+    graficar_roc(curvas_roc, GRAFICOS_DIR / "01_roc_oot.png")
+    graficar_calibracion(tablas_cal, GRAFICOS_DIR / "02_calibracion_oot.png")
+    graficar_psi(tabla_metricas, GRAFICOS_DIR / "03_psi_train_test.png")
+
+    # Bandas de puntaje de la scorecard B por quintiles de entrenamiento:
+    # así cada banda tiene volumen comparable y la tasa de default baja de
+    # "Muy alto" a "Muy bajo" sin depender de cortes arbitrarios.
+    score_train_b = modelos["scorecard_B"].predict_score(train)
+    score_test_b = modelos["scorecard_B"].predict_score(test)
+    cortes_interiores = np.quantile(score_train_b, [0.2, 0.4, 0.6, 0.8])
+    cortes_banda = np.concatenate(([-np.inf], cortes_interiores, [np.inf]))
+    bandas_train = pd_scorecard.ScorecardPD.banda_de_riesgo(score_train_b, cortes_banda)
+    bandas_test = pd_scorecard.ScorecardPD.banda_de_riesgo(score_test_b, cortes_banda)
+    tabla_bandas = pd.DataFrame(
+        {
+            "banda": list(pd_scorecard.ETIQUETAS_BANDA),
+            "n_train": [int((bandas_train == b).sum()) for b in pd_scorecard.ETIQUETAS_BANDA],
+            "tasa_default_train": [
+                round(float(y_train[bandas_train == b].mean()), 4)
+                for b in pd_scorecard.ETIQUETAS_BANDA
+            ],
+            "n_test": [int((bandas_test == b).sum()) for b in pd_scorecard.ETIQUETAS_BANDA],
+            "tasa_default_test": [
+                round(float(y_test[bandas_test == b].mean()), 4)
+                for b in pd_scorecard.ETIQUETAS_BANDA
+            ],
+            "pd_predicha_test": [
+                round(float(predicciones_test["scorecard_B"][bandas_test == b].mean()), 4)
+                for b in pd_scorecard.ETIQUETAS_BANDA
+            ],
+        }
+    )
+    _guardar_csv(tabla_bandas, "bandas_riesgo_scorecard_B.csv")
+    print("\n=== BANDAS DE RIESGO — SCORECARD B (quintiles de train) ===")
+    print(tabla_bandas.to_string(index=False))
+
+    fig, ax = plt.subplots(figsize=(9, 4.5))
+    ax.hist(score_train_b, bins=50, alpha=0.6, density=True, label="Train 2012-2013")
+    ax.hist(score_test_b, bins=50, alpha=0.6, density=True, label="Test 2014-2015")
+    for corte in cortes_interiores:
+        ax.axvline(corte, color="gray", linestyle=":", linewidth=1)
+    ax.axvline(600, color="k", linestyle="--", linewidth=1, label="Ancla 600 (odds 1/6)")
+    ax.set_title("Distribución del puntaje — scorecard B (sin grading LC)")
+    ax.set_xlabel("Puntaje (menor = más riesgo)")
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(GRAFICOS_DIR / "04_puntaje_scorecard_B.png")
+    plt.close(fig)
+
+    # --- Interpretabilidad SHAP del benchmark B ---
+    shap_b = explicabilidad.shap_importancia(modelos["lgbm_B"], test, vars_b)
+    _guardar_csv(shap_b, "shap_importancia_B.csv")
+    explicabilidad.graficar_shap_importancia(
+        shap_b, GRAFICOS_DIR / "05_shap_importancia_B.png"
+    )
+
+    # --- Guardar artefactos para la app (Fase 7) ---
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    for nombre, objeto in modelos.items():
+        joblib.dump(objeto, MODELS_DIR / f"{nombre}.joblib")
+    metadatos = {
+        "semilla": utils.SEED,
+        "anio_corte_train": ANIO_CORTE_TRAIN,
+        "variables_A": vars_a,
+        "variables_B": vars_b,
+        "variables_LC": list(VARIABLES_LC),
+        "pdo": 20,
+        "anchor_score": 600,
+        "anchor_odds": 1 / 6,
+        "bandas": list(pd_scorecard.ETIQUETAS_BANDA),
+        "cortes_banda": [float(x) for x in cortes_banda],
+        "metricas_oot": tabla_metricas.to_dict(orient="records"),
+    }
+    joblib.dump(metadatos, MODELS_DIR / "metadatos_pd.joblib")
+    (RESULTADOS_DIR / "metadatos_pd.json").write_text(
+        json.dumps(metadatos, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+
+    print("\n=== MÉTRICAS OUT-OF-TIME (2014-2015) ===")
+    columnas = [
+        "modelo", "n", "auc", "gini", "ks", "brier",
+        "corte_youden_train", "sensibilidad", "especificidad",
+        "pct_marcados_default", "psi_train_vs_test",
+    ]
+    print(tabla_metricas[columnas].to_string(index=False))
+    print(f"\nArtefactos guardados en {MODELS_DIR} y tablas en {RESULTADOS_DIR}")
+    return tabla_metricas
+
+
+if __name__ == "__main__":
+    main()

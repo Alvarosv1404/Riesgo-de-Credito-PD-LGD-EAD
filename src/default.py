@@ -37,8 +37,10 @@ VARIABLES_FUGA: tuple[str, ...] = datos.COLUMNAS_EX_POST
 # pero sí identificadores, variables de tiempo o proxies geográficos).
 VARIABLES_NO_PREDICTORAS: dict[str, str] = {
     "id": "Identificador único; no tiene contenido predictivo y permite memorizar filas.",
+    "issue_d": "Mes-año crudo de originación; se reemplazó por issue_date en el Parquet.",
     "issue_date": "Fecha de originación: pertenece a la cohorte temporal, no es un atributo del solicitante.",
     "anio_originacion": "Cohorte temporal: usarla haría que el modelo memorice el año y no generalize out-of-time.",
+    "plazo_meses": "Redundante con `term` (ya incluida como predictora); se excluye para evitar duplicidad.",
     "fecha_vencimiento": "Derivada de la fecha de originación y el plazo, no es un atributo del cliente.",
     "addr_state": "Estado de EE. UU.: proxy burdo de zona geográfica; riesgo de sesgo/disparidad regional.",
     "loan_status": "Resultado final: es la etiqueta objetivo, no una predictor.",
