@@ -1,0 +1,59 @@
+# ============================================================
+# Entornos virtuales
+# ============================================================
+.venv/
+venv/
+env/
+
+# ============================================================
+# Cachés, compilados y artefactos de herramientas
+# ============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+*.egg-info/
+build/
+dist/
+
+# ============================================================
+# Credenciales y secretos (nunca al repositorio)
+# ============================================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+client_secret*.json
+kaggle.json
+.token
+
+# ============================================================
+# Datos: se excluye TODO el contenido de data/raw y data/processed
+# (dataset grande y con licencia propia de Kaggle: no redistribuir).
+# Los patrones están acotados a data/, así que CSV/parquet de
+# resultados pequeños en otras carpetas SÍ pueden versionarse.
+# ============================================================
+data/raw/*
+data/processed/*
+data/**/*.csv
+data/**/*.parquet
+data/**/*.zip
+data/**/*.xlsx
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# ============================================================
+# Configuración local de editor / sistema
+# ============================================================
+.vscode/
+.idea/
+.DS_Store
+
+# Nota: models/*.joblib NO se ignora aquí; en Fase 7/8 decidiremos
+# si el modelo entrenado se versiona para que la app desplegada cargue.
