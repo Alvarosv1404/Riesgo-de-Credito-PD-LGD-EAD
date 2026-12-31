@@ -31,6 +31,8 @@ dist/
 *.pfx
 client_secret*.json
 kaggle.json
+access_token
+access_token.txt
 .kaggle/
 .token
 

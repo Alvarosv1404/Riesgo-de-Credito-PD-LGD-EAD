@@ -25,11 +25,11 @@ path = kagglehub.dataset_download("wordsforthewise/lending-club")
 
 - **`kagglehub`** es la librería oficial de Kaggle para descargar datasets y modelos desde Python. Guarda los archivos en una caché local (`~/.cache/kagglehub/datasets/...`, en Windows `%USERPROFILE%\.cache\kagglehub\datasets\...`) y, si ya están ahí, devuelve la ruta sin volver a descargar.
 - **¿Qué es una API key / token?** Es una credencial (usuario + clave secreta) que identifica a tu cuenta de Kaggle ante la API, como un "carnet digital" que autoriza descargas. No es tu contraseña, pero **funciona como ella**: quien la obtenga puede actuar como tú en Kaggle.
-- **¿Por qué nunca se sube a GitHub?** Los repositorios públicos son indexados por bots que buscan credenciales filtradas en segundos. Por eso `.gitignore` excluye `kaggle.json` y `.kaggle/`, y por eso nuestro código **no lee, no copia ni imprime** tu token: `kagglehub` lo busca automáticamente en `%USERPROFILE%\.kaggle\kaggle.json` (o en las variables de entorno `KAGGLE_USERNAME` y `KAGGLE_KEY`).
-- **Si `kagglehub` pide iniciar sesión**, configúralo tú fuera del chat y fuera del proyecto:
-  1. En Kaggle: *Account → Create New API Token* (descarga `kaggle.json`).
-  2. Muévelo a `C:\Users\outsourcing_ti\.kaggle\kaggle.json` (crea la carpeta si no existe). No lo pegues aquí ni lo copies al repo.
-  3. Alternativa sin archivo: en PowerShell, define `$env:KAGGLE_USERNAME` y `$env:KAGGLE_KEY` solo para tu sesión.
+- **¿Por qué nunca se sube a GitHub?** Los repositorios públicos son indexados por bots que buscan credenciales filtradas en segundos. Por eso `.gitignore` excluye `access_token`, `access_token.txt`, `kaggle.json` y `.kaggle/`, y por eso nuestro código **no lee, no copia ni imprime** tu token: `kagglehub==1.0.4` (vía `kagglesdk`) lo busca automáticamente en `KAGGLE_API_TOKEN` o `%USERPROFILE%\.kaggle\access_token`, y también admite el formato clásico `kaggle.json` / `KAGGLE_USERNAME` + `KAGGLE_KEY`.
+- **Formatos soportados por `kagglehub==1.0.4`** (verificado en `kagglesdk.kaggle_env.get_access_token_from_env`):
+  1. **Formato nuevo (token `KGAT_...`)**: archivo `%USERPROFILE%\.kaggle\access_token` de una sola línea, o variable `$env:KAGGLE_API_TOKEN` (acepta el token o la ruta al archivo).
+  2. **Formato clásico**: `%USERPROFILE%\.kaggle\kaggle.json` con `username`/`key`, o `$env:KAGGLE_USERNAME` + `$env:KAGGLE_KEY`.
+- **Si `kagglehub` pide iniciar sesión**, configúralo tú fuera del chat y fuera del proyecto: en Kaggle → *Settings → API → Create New Token*, guarda el archivo como `C:\Users\outsourcing_ti\.kaggle\access_token` (o define `$env:KAGGLE_API_TOKEN` para tu sesión). No lo pegues aquí ni lo copies al repo.
 
 ## 2. Subconjunto de años, madurez y ahorro de memoria
 

@@ -5,8 +5,9 @@ Reglas de este proyecto:
   directamente desde la caché de kagglehub que devuelve `dataset_download`.
 - Solo se guarda en data/processed el Parquet ya filtrado por columnas y años.
 - El token de Kaggle NO se lee, copia ni imprime desde este código:
-  kagglehub lo usa automáticamente desde ~/.kaggle/kaggle.json (o las
-  variables de entorno KAGGLE_USERNAME / KAGGLE_KEY).
+  kagglehub 1.0.4 detecta por sí solo el formato nuevo (KGAT_) en
+  ~/.kaggle/access_token o en la variable KAGGLE_API_TOKEN, y el formato
+  clásico en ~/.kaggle/kaggle.json o KAGGLE_USERNAME/KAGGLE_KEY.
 """
 from __future__ import annotations
 
@@ -14,31 +15,47 @@ from pathlib import Path
 
 import kagglehub
 import pandas as pd
+from kagglehub import config as kagglehub_config
 
 from src import datos
 
 DATASET_REF = "wordsforthewise/lending-club"
 NOMBRE_ACEPTADOS = "accepted_2007_to_2018Q4"
 
+MENSAJE_AUTENTICACION = (
+    "kagglehub no detectó credenciales de Kaggle. Configura tu token FUERA del proyecto:\n"
+    "  Formato nuevo (token KGAT_):\n"
+    "    - Archivo: %USERPROFILE%\\.kaggle\\access_token (una sola línea), o\n"
+    "    - Variable: $env:KAGGLE_API_TOKEN (el token o la ruta al archivo)\n"
+    "  Formato clásico también válido: %USERPROFILE%\\.kaggle\\kaggle.json o "
+    "KAGGLE_USERNAME + KAGGLE_KEY.\n"
+    "Nunca pegues el token en el chat ni lo guardes dentro de este repo."
+)
+
+
+def hay_credenciales() -> bool:
+    """Pregunta a kagglehub si hay credenciales, sin leer ni mostrar el token."""
+    return kagglehub_config.get_kaggle_credentials() is not None
+
 
 def descargar_dataset() -> Path:
     """Descarga (o reutiliza la caché de) wordsforthewise/lending-club.
 
-    kagglehub almacena los archivos en ~/.cache/kagglehub/datasets/... y, si
-    ya están descargados, devuelve la ruta en caché sin volver a bajarlos.
+    kagglehub/kagglesdk resuelve el token automáticamente en este orden:
+    KAGGLE_API_TOKEN -> ~/.kaggle/access_token -> ~/.kaggle/access_token.txt
+    -> KAGGLE_USERNAME + KAGGLE_KEY -> ~/.kaggle/kaggle.json.
+    Los archivos se guardan en ~/.cache/kagglehub/datasets/...; si ya están
+    ahí, devuelve la ruta en caché sin volver a bajarlos.
     """
+    if not hay_credenciales():
+        raise RuntimeError(MENSAJE_AUTENTICACION)
     try:
         path = kagglehub.dataset_download(DATASET_REF)
     except Exception as exc:
         raise RuntimeError(
-            "No se pudo descargar el dataset con kagglehub. Si el error es de "
-            "autenticación, configura tu token de Kaggle FUERA del proyecto:\n"
-            "  1) Entra a https://www.kaggle.com -> Account -> Create New API Token\n"
-            "  2) Guarda el archivo descargado como %USERPROFILE%\\.kaggle\\kaggle.json\n"
-            "     (en Linux/macOS: ~/.kaggle/kaggle.json), con permisos privados.\n"
-            "  3) Alternativa sin archivo: definir KAGGLE_USERNAME y KAGGLE_KEY "
-            "como variables de entorno de tu sesión.\n"
-            "Nunca pegues el token en el chat ni lo guardes dentro de este repo."
+            "No se pudo descargar el dataset con kagglehub. Revisa que tu token "
+            "esté activo y tenga permisos para descargar datasets.\n"
+            + MENSAJE_AUTENTICACION
         ) from exc
     return Path(path)
 
