@@ -1,0 +1,5 @@
+modelo,auc,gini,ks,brier,psi_train_vs_test,nota
+scorecard_A,0.6739,0.3477,0.2538,0.11898,0.3513,"Antes: 26 variables (incluia fico_range_high y funded_amnt)"
+scorecard_B,0.6361,0.2722,0.1956,0.12051,0.4094,"Antes: 23 variables (incluia fico_range_high y funded_amnt)"
+lgbm_A,0.6805,0.3610,0.2613,0.11837,0.2532,"Antes: 26 variables (incluia fico_range_high y funded_amnt)"
+lgbm_B,0.6663,0.3325,0.2409,0.11868,0.1605,"Antes: 23 variables (incluia fico_range_high y funded_amnt)"

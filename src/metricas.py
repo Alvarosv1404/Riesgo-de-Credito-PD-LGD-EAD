@@ -116,8 +116,35 @@ def psi(
     return float(contrib.sum()), tabla
 
 
+def csi(
+    referencia: pd.Series | np.ndarray,
+    comparacion: pd.Series | np.ndarray,
+) -> tuple[float, pd.DataFrame]:
+    """Characteristic Stability Index: PSI sobre las cajas de UNA variable.
+
+    Usa exactamente el mismo binning ajustado en entrenamiento para ambas
+    muestras; mide cuánto se desplazó la composición de esa característica.
+    """
+    ref = pd.Series(referencia).astype(str)
+    comp = pd.Series(comparacion).astype(str)
+    cajas = sorted(set(ref) | set(comp))
+    pct_ref = ref.value_counts(normalize=True).reindex(cajas, fill_value=0.0)
+    pct_comp = comp.value_counts(normalize=True).reindex(cajas, fill_value=0.0)
+    eps = 1e-6
+    contrib = (pct_comp - pct_ref) * np.log((pct_comp + eps) / (pct_ref + eps))
+    tabla = pd.DataFrame(
+        {
+            "caja": cajas,
+            "pct_train": pct_ref.to_numpy().round(4),
+            "pct_test": pct_comp.to_numpy().round(4),
+            "contribucion_csi": contrib.to_numpy().round(5),
+        }
+    )
+    return float(contrib.sum()), tabla
+
+
 def interpretar_psi(valor: float) -> str:
-    """Regla empírica habitual de estabilidad de población."""
+    """Regla empírica habitual de estabilidad (aplica a PSI y CSI)."""
     if valor < 0.10:
         return "Estable (<0.10)"
     if valor < 0.25:

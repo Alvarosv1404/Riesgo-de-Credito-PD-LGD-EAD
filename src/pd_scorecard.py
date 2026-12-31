@@ -140,7 +140,8 @@ class VariableWoE:
         self.iv = iv_total
         self.tabla = pd.DataFrame(filas)
 
-    def transform(self, x: pd.Series) -> pd.Series:
+    def transform_bins(self, x: pd.Series) -> pd.Series:
+        """Devuelve la etiqueta de caja (útil para CSI y auditoría)."""
         if self.tipo == "numerica":
             numerico = pd.to_numeric(x, errors="coerce")
             indices = np.searchsorted(
@@ -151,7 +152,15 @@ class VariableWoE:
         else:
             texto = x.astype("string").str.strip().fillna("__MISSING__")
             bins = texto.map(lambda c: self.categorias_a_bin.get(str(c), "__OTROS__"))
-        return bins.map(lambda b: self.woe.get(str(b), 0.0)).astype(float).rename(self.variable)
+        return bins.rename(self.variable)
+
+    def transform(self, x: pd.Series) -> pd.Series:
+        return (
+            self.transform_bins(x)
+            .map(lambda b: self.woe.get(str(b), 0.0))
+            .astype(float)
+            .rename(self.variable)
+        )
 
 
 class ScorecardPD:

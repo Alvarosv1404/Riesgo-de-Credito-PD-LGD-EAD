@@ -1,4 +1,4 @@
-# Metodología de PD: scorecard, LightGBM y comparación A vs B (Fase 3)
+# Metodología de PD: scorecard, LightGBM, A vs B, CSI y recalibración (Fase 3)
 
 ## 1. Partición temporal (*out-of-time*) y control anti-fuga
 
@@ -7,98 +7,118 @@
 | Entrenamiento | 2012–2013 | 188,171 | 15.7665% |
 | Prueba OOT | 2014–2015 | 445,596 | 14.4631% |
 
-Se entrena con las cohorte más antiguas y se evalúa con las más recientes, **nunca con una partición aleatoria**. En riesgo de crédito una división aleatoria mezclaría el futuro con el pasado y daría un AUC optimista: el mismo solicitante de 2012 y su "gemelo" de 2015 compartirían información. Para una caja peruana es como validar una regla de evaluación de 2023 con solicitudes de 2025, no mezclando ambas.
+Se entrena con las cohortes más antiguas y se evalúa con las más recientes, **nunca con una partición aleatoria**. En riesgo de crédito una división aleatoria mezclaría el futuro con el pasado y daría un AUC optimista. Para una caja peruana es como validar una regla de 2023 con solicitudes de 2025, no mezclando ambas.
 
-**Verificación anti-fuga en `src/entrenar_pd.py`:** antes de entrenar se comprueba que `VARIABLES_PERMITIDAS_PD ∩ VARIABLES_FUGA = ∅` para ambas versiones. No entran pagos, recuperaciones, fechas de último pago, `loan_status`, identificador ni año de originación (ver `docs/definicion_default.md`).
+**Anti-fuga verificado en `src/entrenar_pd.py`:** `VARIABLES_PERMITIDAS_PD ∩ VARIABLES_FUGA = ∅` en A y B. No entran pagos, recuperaciones, `loan_status`, identificador ni año de originación (`docs/definicion_default.md`).
 
-**Dos versiones (la pregunta clave de esta fase):**
-- **A (26 variables):** incluye `grade`, `sub_grade`, `int_rate`.
-- **B (23 variables):** solo datos del solicitante y del préstamo al momento de aplicar; **excluye** `grade`, `sub_grade`, `int_rate`.
+**Versiones (tras eliminar duplicados):**
+- **A (24 variables):** incluye `grade`, `sub_grade`, `int_rate`.
+- **B (21 variables):** solo datos del solicitante y del préstamo al aplicar; **sin** `grade`, `sub_grade`, `int_rate`.
 
-`grade`, `sub_grade` e `int_rate` **no son fuga**: se conocen al otorgar el crédito. Pero son *la decisión de riesgo del propio Lending Club*: su modelo ya miró FICO, DTI, ingreso, plazo y asignó un grado y una tasa. Por eso la versión A mide cuánto ganamos apoyándonos en ese juicio externo, y la versión B mide cuánto riesgo somos capaces de detectar **por nuestra cuenta**.
+`grade`, `sub_grade` e `int_rate` **no son fuga**: se conocen al otorgar. Pero son *la decisión de riesgo del propio Lending Club*, ya calculada con FICO, DTI, ingreso y plazo. A mide cuánto ganamos apoyándonos en ese juicio externo; B mide cuánto riesgo detectamos **por nuestra cuenta**.
+
+### Depuración de pares casi duplicados (antes vs después)
+
+Se excluyeron `fico_range_high` (casi idéntica a `fico_range_low`) y `funded_amnt` (monto final financiado por LC, mejor representado desde el solicitante por `loan_amnt`). Resultados reales sobre las mismas particiones (`metricas_oot_con_duplicados.csv` vs `metricas_oot.csv`):
+
+| Modelo | AUC antes → después | Δ AUC | PSI antes → después | Δ PSI | Vars. seleccionadas antes → después |
+|---|---:|---:|---:|---:|---|
+| `scorecard_A` | 0.6739 → 0.6739 | 0.0000 | 0.3513 → 0.3513 | 0.0000 | 12 → 11 |
+| `scorecard_B` | 0.6361 → 0.6359 | −0.0002 | 0.4094 → 0.4087 | −0.0007 | 10 → 8 |
+| `lgbm_A` | 0.6805 → 0.6806 | +0.0001 | 0.2532 → 0.2372 | −0.0160 | 24 → 24 |
+| `lgbm_B` | 0.6663 → 0.6665 | +0.0002 | 0.1605 → 0.1589 | −0.0016 | 21 → 21 |
+
+**Conclusión:** el AUC no cambia en el cuarto decimal (≤0.0002): los duplicados no aportaban información nueva, solo repartían el peso y hacían menos interpretable la scorecard. El PSI baja ligeramente, sobre todo en `lgbm_A` (−0.0160). La scorecard B quedó con **8 variables limpias**: `term`, `fico_range_low`, `dti`, `annual_inc`, `verification_status`, `revol_util`, `inq_last_6mths`, `loan_amnt`.
 
 ## 2. Scorecard clásica (binning → WoE/IV → logística → PDO)
 
-Implementada en `src/pd_scorecard.py`:
+`src/pd_scorecard.py`:
 
-1. **Binning supervisado:** variables numéricas en deciles (`pd.qcut`, máx. 10 cajas, fusionando cajas con <5% de casos); categóricas agrupando las de <5% en `Resto` y conservando `NA` como categoría informativa. Los cortes se ajustan **solo en entrenamiento** y se reutilizan en prueba.
-2. **WoE (*Weight of Evidence*):** `WoE = ln(% de defaults en la caja / % de no-defaults en la caja)`, con suavizado Laplace `alpha = 0.5` por caja para evitar WoE infinitos. WoE > 0 ⇒ caja más riesgosa que el promedio.
-3. **IV (*Information Value*):** `IV = Σ (%bad − %good) × WoE` por variable; regla empírica: <0.02 sin señal, 0.02–0.1 débil, 0.1–0.3 media, 0.3–0.5 fuerte. Se seleccionan variables con `0.02 ≤ IV < 0.50`, máximo 12.
-4. **Regresión logística** sobre la matriz de WoE: `log_odds = intercepto + Σ coef_j × WoE_j`.
-5. **Escala PDO** (`PDO = 20`, `anchor_score = 600`, `anchor_odds = 1/6`):
-   `puntaje = 600 − (20 / ln 2) × (log_odds − ln(1/6))`.
-   Cada **20 puntos menos duplica el odds de default** ⇒ **menor puntaje = mayor riesgo** (convención FICO/Basilea). Elegimos `1/6` (PD ≈ 14.3%) como ancla porque está cerca de la tasa base real de la cartera (15.77% en entrenamiento): con `1/50` el puntaje 600 habría quedado lejos de la media y casi todos los créditos habrían caído en una sola banda. La tabla `docs/resultados_fase3/puntos_scorecard_B.csv` permite sumar puntos caja por caja al puntaje base.
+1. **Binning supervisado:** numéricas en deciles (máx. 10 cajas, fusionando cajas <5%); categóricas agrupando las <5% en `Resto` y conservando `NA`. Cortes ajustados **solo en entrenamiento**.
+2. **WoE:** `ln(% de defaults en la caja / % de no-defaults en la caja)` con suavizado Laplace `alpha = 0.5` **por caja**. WoE > 0 ⇒ caja más riesgosa.
+3. **IV:** `Σ (%bad − %good) × WoE`; se seleccionan `0.02 ≤ IV < 0.50`, máx. 12 variables. IV reales (`iv_variables.csv`): `int_rate` 0.3500, `grade` 0.3293, `term` 0.1528, `fico_range_low` 0.1015, `sub_grade` 0.0820, `dti` 0.0479, `annual_inc` 0.0396, `verification_status` 0.0358, `revol_util` 0.0314, `inq_last_6mths` 0.0274, `loan_amnt` 0.0248.
+4. **Logística** sobre la matriz de WoE: `log_odds = intercepto + Σ coef_j × WoE_j`.
+5. **Escala PDO** (`PDO = 20`, `anchor_score = 600`, `anchor_odds = 1/6` ≈ PD 14.3%, cercana a la tasa base 15.77%):
+   `puntaje = 600 − (20/ln2) × (log_odds − ln(1/6))`.
+   Cada **20 puntos menos duplica el odds de default** ⇒ **menor puntaje = mayor riesgo**. Puntos reales de la B (`puntos_scorecard_B.csv`): plazo 60 meses **−16.25** vs 36 meses **+6.65**; FICO ≥735 **+10.28** vs <665 **−5.37**; DTI <7.13% **+5.14** vs ≥27.59% **−4.23**; ingreso <34k **−9.70**. Sumar puntos es auditable ante el regulador, igual que el razonamiento de un analista de Caja Cusco estandarizado.
 
-**Ejemplo real de la tabla de puntos (scorecard B):** plazo 36 meses **+6.65** vs. 60 meses **−16.25**; FICO ≥735 **+10.28** vs. <665 **−5.37**; DTI <7.13% **+5.14** vs. ≥27.59% **−4.23**; ingreso <34,000 USD **−9.70** vs. ≥110,000 USD **+15.81**. Es decir, un solicitante joven con ingreso bajo, DTI alto y plazo de 60 meses acumula puntos negativos — exactamente el mismo razonamiento que aplicaría un analista de Caja Cusco, pero estandarizado y auditable.
+### Bandas de riesgo (quintiles del puntaje de entrenamiento)
 
-**IV verificados (train 2012–2013, `iv_variables.csv`):** `int_rate` 0.3500, `grade` 0.3293, `term` 0.1528, `fico_range_high`/`fico_range_low` 0.1015, `sub_grade` 0.0820, `dti` 0.0479, `annual_inc` 0.0396, `verification_status` 0.0358, `revol_util` 0.0314, `inq_last_6mths` 0.0274, `loan_amnt`/`funded_amnt` 0.0248. Quedan fuera por IV < 0.02: `purpose`, `mort_acc`, `home_ownership`, `emp_length`, `revol_bal`, `open_acc`, `total_acc`, `delinq_2yrs`, `earliest_cr_line`, `application_type`, `pub_rec`, `pub_rec_bankruptcies`.
-
-- **Scorecard A:** 12 variables seleccionadas.
-- **Scorecard B:** 10 variables seleccionadas (`term`, `fico_range_low`, `fico_range_high`, `dti`, `annual_inc`, `verification_status`, `revol_util`, `inq_last_6mths`, `loan_amnt`, `funded_amnt`).
-
-> **Limitación honesta:** el binning por IV selecciona pares casi idénticos (`fico_range_low`/`fico_range_high` y `loan_amnt`/`funded_amnt`), lo que introduce multicolinealidad y reparte el peso entre ellos. En una versión de producción se eliminaría uno de cada par antes de ajustar la logística; aquí se conserva para no manipular la selección a mano y documentar el efecto.
-
-### Bandas de riesgo (scorecard B, quintiles del puntaje de entrenamiento)
-
-Cortes: `<585.87` Muy alto · `585.87–596.20` Alto · `596.20–604.47` Medio · `604.47–615.12` Bajo · `≥615.12` Muy bajo (el ancla 600 cae en Medio). Se calculan **solo con train** y se aplican sin cambios a OOT; así cada banda tiene ~37,634 préstamos en entrenamiento y la tasa de default baja de forma monótona (`bandas_riesgo_scorecard_B.csv`):
+Cortes: `<585.87` Muy alto · `585.87–596.20` Alto · `596.20–604.47` Medio · `604.47–615.12` Bajo · `≥615.12` Muy bajo (el ancla 600 cae en Medio). Calculados **solo en train** (`bandas_riesgo_scorecard_B.csv`):
 
 | Banda | n train | Default train | n test OOT | Default OOT | PD predicha OOT |
 |---|---:|---:|---:|---:|---:|
-| Muy alto | 37,636 | 28.53% | 25,734 | 27.07% | 23.64% |
-| Alto | 37,633 | 18.95% | 96,813 | 20.62% | 18.22% |
-| Medio | 37,634 | 14.27% | 102,274 | 15.96% | 14.19% |
-| Bajo | 37,634 | 10.70% | 107,117 | 12.08% | 10.75% |
-| Muy bajo | 37,634 | 6.39% | 113,658 | 7.26% | 6.61% |
+| Muy alto | 37,635 | 28.54% | 25,793 | 27.13% | 23.62% |
+| Alto | 37,635 | 18.96% | 96,272 | 20.60% | 18.24% |
+| Medio | 37,633 | 14.22% | 102,091 | 15.96% | 14.21% |
+| Bajo | 37,634 | 10.70% | 107,471 | 12.12% | 10.76% |
+| Muy bajo | 37,634 | 6.41% | 113,969 | 7.28% | 6.61% |
 
-La ordenación se mantiene fuera del tiempo (28.53% → 6.39% en train; 27.07% → 7.26% en OOT), pero las tasas OOT son ~1–2 pp mayores que las predichas: otra vez, **calibración pendiente** antes de usarla para provisión.
+La ordenación se conserva fuera del tiempo, pero la PD queda ~1–2 pp por debajo de lo observado ⇒ calibración pendiente (sección 5).
 
 ## 3. Benchmark LightGBM
 
-`src/pd_ml.py`: `ColumnTransformer` (mediana para numéricas, imputación + `OneHotEncoder(handle_unknown="ignore")` para categóricas) + `LGBMClassifier` con hiperparámetros fijos y `random_state = 42`. **No se usa early stopping con la muestra OOT**, porque eso filtraría información de prueba; el número de árboles se fija de antemano (`n_estimators=200`, `learning_rate=0.05`, `num_leaves=31`, `min_child_samples=200`).
+`src/pd_ml.py`: `ColumnTransformer` (mediana para numéricas, imputación + `OneHotEncoder(handle_unknown="ignore")` para categóricas) + `LGBMClassifier` con hiperparámetros fijos y `random_state = 42`. **Sin early stopping sobre OOT**: eso filtraría información de la prueba.
 
 ## 4. Métricas out-of-time (2014–2015, `metricas_oot.csv`)
 
-| Modelo | AUC | Gini | KS | Brier | Corte Youden¹ | Sens. | Esp. | % marcados default | PSI train vs test |
+| Modelo | AUC | Gini | KS | Brier | Corte Youden¹ | Sens. | Esp. | % marcados | PSI |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `scorecard_A` (con grading LC) | 0.6739 | 0.3477 | 0.2538 | 0.11898 | 0.16466 | 0.3707 | 0.8216 | 20.62% | 0.3513 |
-| `scorecard_B` (solo solicitante) | 0.6361 | 0.2722 | 0.1956 | 0.12051 | 0.15440 | 0.4578 | 0.7173 | 30.81% | 0.4094 |
-| `lgbm_A` (con grading LC) | **0.6805** | **0.3610** | **0.2613** | **0.11837** | 0.15589 | 0.4290 | 0.7907 | 24.11% | 0.2532 |
-| `lgbm_B` (solo solicitante) | 0.6663 | 0.3325 | 0.2409 | 0.11868 | 0.16311 | 0.4504 | 0.7591 | 27.12% | **0.1605** |
+| `scorecard_A` | 0.6739 | 0.3478 | 0.2540 | 0.11898 | 0.15709 | 0.4120 | 0.7954 | 23.46% | 0.3513 |
+| `scorecard_B` | 0.6359 | 0.2718 | 0.1950 | 0.12052 | 0.15822 | 0.4299 | 0.7393 | 28.51% | 0.4087 |
+| `lgbm_A` | **0.6806** | **0.3611** | **0.2621** | **0.11827** | 0.15714 | 0.4380 | 0.7851 | 24.72% | 0.2372 |
+| `lgbm_B` | 0.6665 | 0.3329 | 0.2414 | 0.11868 | 0.16370 | 0.4451 | 0.7637 | 26.65% | **0.1589** |
 
-¹ Corte por **Youden J = sensibilidad + especificidad − 1 calculado SOLO en entrenamiento** (J train: 0.2660, 0.2418, 0.3229, 0.3150 respectivamente), aplicado sin reajuste a la prueba. Es un corte de decisión pedagógico, no un umbral regulatorio: en una caja se elegiría según el costo relativo de un falso negativo (pérdida por default) frente a un falso positivo (cliente bueno rechazado).
+¹ Corte de **Youden J = sensibilidad + especificidad − 1 calculado solo en entrenamiento**, aplicado sin reajuste a prueba. En una caja el umbral real se fijaría por el costo de un falso negativo (default) frente a un falso positivo (buen cliente rechazado).
 
-**Qué significan (con intuición peruana):**
-- **AUC / Gini:** probabilidad de que un default reciba mayor PD que un no-default; `Gini = 2×AUC − 1`. Un Gini ≈ 0.33–0.36 es razonable para PD de crédito de consumo con datos de solicitud.
-- **KS:** máxima separación entre las curvas de acumulados de buenos y malos (0.20–0.26).
-- **Brier:** error cuadrático medio de la probabilidad (menor es mejor; 0.1184–0.1205 frente a 0.1205 de predecir siempre la tasa base ≈14.46% ⇒ mejora modesta pero real).
-- **Calibración:** en `calibracion_*.csv` la PD predicha queda **por debajo de la tasa observada** en la mayoría de deciles (p. ej. `scorecard_B`: decil 10, 0.2232 predicho vs 0.2552 observado; `lgbm_B`: 0.2640 vs 0.2871). La PD es útil para **ordenar** riesgo, pero antes de usarla para provisión o pricing conviene recalibrar (Platt / isotónica) con cohorte reciente.
+**AUC / Gini / KS / Brier:** AUC = probabilidad de que un default reciba mayor PD que un no-default; `Gini = 2·AUC − 1`; KS = máxima separación buenos/malos; Brier = error cuadrático de la probabilidad. Un Gini 0.27–0.36 es razonable con datos de solicitud.
 
-## 5. Estabilidad PSI y warning de monitoreo
+**SHAP (`lgbm_B`, `shap_importancia_B.csv`):** `annual_inc` 0.2406, `fico_range_low` 0.2217, `term` 0.2123, `installment` 0.1875, `inq_last_6mths` 0.1231, `purpose` 0.1209, `dti` 0.1097. Coincide con la scorecard: ingreso, buró, plazo, cuota y consultas recientes mandan. SHAP explica predicciones individuales (motivo de rechazo); la scorecard explica el modelo completo.
 
-`PSI = Σ (pct_test − pct_train) × ln(pct_test / pct_train)` usando deciles de la PD de entrenamiento. Regla empírica: <0.10 estable, 0.10–0.25 cambio moderado, ≥0.25 cambio significativo (recalibrar/revisar).
+## 5. ¿Por qué el PSI de las scorecards es 0.35–0.41? (CSI por variable)
 
-- `lgbm_B` **0.1605** (moderado) es el más estable.
-- `scorecard_A` 0.3513 y `scorecard_B` 0.4094 (significativo): el decil superior de PD pasa de 10% en train a **1.02%** (A) y **0.26%** (B) en test; esa sola caja aporta 0.205 y 0.356 del PSI (`psi_scorecard_*.csv`).
-- **Lectura:** entre 2012–2013 y 2014–2015 cambió la composición de solicitantes (menos perfiles de riesgo extremo en la cola alta) y la tasa de default bajó de 15.77% a 14.46%. No es un error de código; es un **cambio de población** que cualquier modelo en producción debe monitorear mesa a mesa, igual que una caja vigila el cambio de mix entre clientes nuevos y antiguos. Conclusión: **ningún modelo se despliega sin recalibración y monitoreo PSI**.
+El **CSI** aplica la fórmula del PSI a las cajas de **una sola variable** con el mismo binning de entrenamiento (`src/metricas.py:csi`, `csi_variables.csv`, `docs/graficos/fase3/07_csi_variables.png`):
 
-## 6. Interpretabilidad SHAP (`shap_importancia_B.csv`)
+| Variable | CSI | Caja con mayor cambio | % train → % test | Lectura |
+|---|---:|---|---:|---|
+| `term` | **2.97364** | `60 months` | 23.53% → **0.00%** | **Artefacto del filtro de madurez**: no hay préstamos a 60 meses en 2014–2015 |
+| `int_rate` | 0.48917 | `[20.31, inf)` | 10.29% → 1.79% | Cola de tasas altas casi desaparece (menos perfiles de riesgo extremo) |
+| `mort_acc` | 0.43400 | `NA` | 3.98% → 0.00% | Cambio en captura de datos del buró a partir de 2014 |
+| `verification_status` | 0.20528 | `Source Verified` | 22.30% → 40.39% | Cambio de política de verificación de ingresos de LC |
+| `grade` | 0.10051 | Resto | 3.63% → 0.84% | Cambio moderado, ligado a la cola alta |
+| `revol_util`, `loan_amnt`, `installment`, `fico_range_low`, `dti`, `annual_inc` | 0.011–0.065 | — | — | **Estables (<0.10)** |
 
-Importancia media absoluta de SHAP agregada de vuelta a las variables originales (muestra de 2,000 filas de prueba, semilla 42) para `lgbm_B`:
-`annual_inc` 0.2406, `fico_range_low` 0.2217, `term` 0.2123, `installment` 0.1875, `inq_last_6mths` 0.1231, `purpose` 0.1209, `dti` 0.1097, `revol_bal` 0.0736, `open_acc` 0.0708, `home_ownership` 0.0672.
+**Diagnóstico honesto:** el perfil *básico* del solicitante (FICO, ingreso, DTI, utilisación, monto) **no se movió**; el PSI alto de la scorecard se debe principalmente a un **cambio estructural de la muestra**: el filtro de madurez de la Fase 1 solo conserva préstamos a 60 meses en 2012–2013, y `term` es la variable con mayor IV de la scorecard B. Al desaparecer la caja `60 months`, desaparece la cola de PD alta (el decil superior de train baja a 0.26% en test) y el PSI de la predicción se dispara. Es una lección importante: **un PSI alto no siempre significa que el cliente cambió; a veces cambió el diseño de la muestra o la política de la entidad**. En una caja peruana pasaría lo mismo si en 2024 dejara de otorgar créditos a 60 meses y comparara contra 2023.
 
-Coincide con la lógica de la scorecard: **ingreso, buró (FICO), plazo, cuota y consultas recientes** son los motores del riesgo. Pero SHAP explica predicciones individuales (útil para el motivo de rechazo que exige la SBS), mientras que la scorecard explica el modelo completo con suma de puntos (útil para validación y auditoría).
+**Acción concreta que sugiere el CSI:** para puntuar cohortes 2014–2015 (solo 36 meses), entrenar la scorecard **solo con préstamos a 36 meses** o reentrenar con una ventana móvil reciente, en lugar de aplicar un modelo dominado por `term` a una población donde esa caja ya no existe. `lgbm_B` (PSI 0.1589) depende menos de `term` y por eso es más estable.
 
-## 7. Comparación A vs B: ¿qué significa la diferencia y cuál conviene?
+## 6. Recalibración simple de la scorecard B (sin fuga)
+
+El error de calibración **no se puede corregir con datos del pasado lejano**: la deriva ocurre entre 2013 y 2014–15. Por eso se hace una separación temporal estricta (`src/calibracion.py`):
+- **Calibración:** 2014 (tasa observada 13.73%) → Platt `logit(p_cal) = 1.0566·logit(p) + 0.16046`; ajuste de intercepto `delta = 0.05778`.
+- **Evaluación:** **2015 intacto** (tasa observada 14.89%), sin usar sus etiquetas para ajustar.
+
+| Banda (2015) | n | Default observado | PD antes | PD después (Platt) | Diff antes | Diff después |
+|---|---:|---:|---:|---:|---:|---:|
+| Muy alto | 15,526 | 28.08% | 23.63% | 25.37% | −4.45 pp | −2.71 pp |
+| Alto | 59,569 | 21.40% | 18.24% | 19.39% | −3.16 pp | −2.01 pp |
+| Medio | 64,336 | 16.60% | 14.20% | 14.94% | −2.40 pp | −1.66 pp |
+| Bajo | 69,060 | 12.67% | 10.75% | 11.15% | −1.92 pp | −1.52 pp |
+| Muy bajo | 74,535 | 7.50% | 6.59% | 6.67% | −0.91 pp | −0.83 pp |
+
+Brier en 2015: **0.12351 → 0.12320** (Platt) / 0.12323 (intercepto); AUC sin cambio (0.6373), porque Platt es una transformación monótona.
+
+**Conclusión honesta:** la recalibración simple **reduce pero no elimina** la subestimación: sigue faltando 0.8–2.7 pp porque 2014 fue más calmado (13.73%) que 2015 (14.89%). En producción se calibraría con los últimos 12 meses etiquetados, se reajustaría periódicamente y se evaluaría calibración isotónica o un modelo con variables macroeconómicas (NIIF 9: PD vigente + escenarios optimista/base/adverso).
+
+## 7. A vs B: qué significa la diferencia y cuál conviene
 
 | Par | Δ AUC (A − B) | Δ Gini (A − B) |
 |---|---:|---:|
-| Scorecard | **+0.0378** | **+0.0755** |
-| LightGBM | **+0.0142** | **+0.0285** |
+| Scorecard | **+0.0380** | **+0.0760** |
+| LightGBM | **+0.0141** | **+0.0282** |
 
-**Qué significa:** al añadir `grade`, `sub_grade` e `int_rate` el modelo mejora, pero **no descubre nada nuevo**: importa el resumen que Lending Club ya calculó con los mismos datos del solicitante (FICO, DTI, ingreso, plazo). Es como si un banco pidiera el *score* de otra entidad para evaluar a su propio cliente: sirve de referencia, pero no sustituye la capacidad de evaluar por sí mismo. Fíjate en que **la brecha es menor en LightGBM** (+0.0142) que en la scorecard (+0.0378): el modelo no lineal recupera más señal de las variables crudas, así que depende menos del *grading* ajeno.
+`grade`/`sub_grade`/`int_rate` no son fuga, pero son el resumen del modelo de riesgo de Lending Club: A **importa su criterio**, no descubre riesgo nuevo. La brecha es menor en LightGBM (+0.0141) porque el modelo no lineal recupera más señal de las variables crudas.
 
-**Cuál es más útil como modelo propio de un banco:** la **versión B**. Para Caja Huancayo o Caja Arequipa no existe un `grade` de Lending Club: lo que tienen al otorgar es buró, ingresos, DTI, plazo, monto, historial de consultas y cuota. Un AUC 0.6361 (scorecard B) o 0.6663 (LightGBM B) es el punto de partida honesto y demuestra que existe señal propia; con el tiempo el banco podrá sumar su **propia** calificación interna y comportamiento de pago de sus clientes, que sí es información propia y no de un tercero. La versión A se conserva como *benchmark* de práctica de mercado, no como modelo desplegable.
+**Modelo propio útil = B.** Caja Huancayo o Caja Arequipa no tienen el `grade` de Lending Club: tienen buró, ingresos, DTI, plazo, cuota y consultas. B (AUC 0.6359 scorecard / 0.6665 LightGBM) es el punto de partida honesto y demuestra señal propia; A queda como benchmark de mercado. **Recomendación regulatoria (SBS / Basilea):** scorecard B para la PD oficial (lineal, monotónica, puntos auditables) con `lgbm_B` como *challenger* y SHAP para explicaciones; antes de desplegar: depurar duplicados (ya hecho), entrenar sobre la población objetivo sin el artefacto de `term` y recalibrar con cohorte reciente.
 
-**Recomendación regulatoria (SBS / Basilea):** para la PD oficial conviene **scorecard B** (lineal, monotónica, puntos auditables y trazables para el comité de riesgos y el regulador), con `lgbm_B` como *challenger* y apoyo para explicaciones individuales vía SHAP. Antes de producción: eliminar variables duplicadas, recalibrar a la cohorte reciente y establecer monitoreo PSI; el corte de decisión se fijaría con análisis de costo de default vs. rechazo, no con Youden.
-
-**Artefactos:** tablas en `docs/resultados_fase3/`, gráficos en `docs/graficos/fase3/`, modelos y metadatos en `models/`. Reproducir con `python -m src.entrenar_pd` (semilla `SEED = 42`).
+**Artefactos:** tablas en `docs/resultados_fase3/`, gráficos en `docs/graficos/fase3/`, modelos en `models/`. Reproducir: `python -m src.entrenar_pd` (`SEED = 42`).

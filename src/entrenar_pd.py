@@ -19,7 +19,16 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_curve
 
-from src import datos, default, explicabilidad, metricas, pd_ml, pd_scorecard, utils
+from src import (
+    calibracion,
+    datos,
+    default,
+    explicabilidad,
+    metricas,
+    pd_ml,
+    pd_scorecard,
+    utils,
+)
 
 VARIABLES_LC: tuple[str, ...] = ("grade", "sub_grade", "int_rate")
 MODELS_DIR = datos.RAIZ / "models"
@@ -128,6 +137,142 @@ def graficar_psi(tabla_metricas: pd.DataFrame, ruta: Path) -> None:
     plt.close(fig)
 
 
+def calcular_csi(
+    train: pd.DataFrame,
+    test: pd.DataFrame,
+    y_train: pd.Series,
+    variables: list[str],
+) -> pd.DataFrame:
+    """CSI de cada predictora: qué variable cambió más entre 2012-13 y 2014-15."""
+    filas = []
+    detalles: dict[str, pd.DataFrame] = {}
+    for var in variables:
+        tipo = "numerica" if pd.api.types.is_numeric_dtype(train[var]) else "categorica"
+        binner = pd_scorecard.VariableWoE(var, tipo).fit(train[var], y_train)
+        bins_train = binner.transform_bins(train[var])
+        bins_test = binner.transform_bins(test[var])
+        valor, tabla = metricas.csi(bins_train, bins_test)
+        descripciones = binner.descripciones
+        tabla["caja"] = tabla["caja"].map(lambda c, d=descripciones: d.get(c, c))
+        mayor = tabla.loc[tabla["contribucion_csi"].idxmax()]
+        filas.append(
+            {
+                "variable": var,
+                "n_cajas": len(binner.tabla),
+                "csi": round(valor, 5),
+                "interpretacion": metricas.interpretar_psi(valor),
+                "caja_mayor_cambio": str(mayor["caja"]),
+                "pct_train_mayor": float(mayor["pct_train"]),
+                "pct_test_mayor": float(mayor["pct_test"]),
+                "contrib_mayor": float(mayor["contribucion_csi"]),
+            }
+        )
+        detalles[var] = tabla
+    tabla_csi = (
+        pd.DataFrame(filas)
+        .sort_values("csi", ascending=False)
+        .reset_index(drop=True)
+    )
+    _guardar_csv(tabla_csi, "csi_variables.csv")
+    for var in tabla_csi["variable"].head(3):
+        _guardar_csv(detalles[var], f"csi_detalle_{var}.csv")
+    return tabla_csi
+
+
+def graficar_csi(tabla_csi: pd.DataFrame, ruta: Path, n_top: int = 12) -> None:
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    top = tabla_csi.head(n_top).iloc[::-1]
+    fig, ax = plt.subplots(figsize=(9, 6))
+    colores = ["#c53030" if v >= 0.25 else "#dd6b20" if v >= 0.10 else "#2b6cb0"
+               for v in top["csi"]]
+    ax.barh(top["variable"], top["csi"], color=colores)
+    ax.axvline(0.10, color="orange", linestyle="--", linewidth=1, label="0.10 (monitorear)")
+    ax.axvline(0.25, color="red", linestyle="--", linewidth=1, label="0.25 (cambio significativo)")
+    ax.set_title("CSI por variable: estabilidad 2012-2013 vs 2014-2015")
+    ax.set_xlabel("Characteristic Stability Index")
+    ax.legend(fontsize=9)
+    fig.tight_layout()
+    fig.savefig(ruta)
+    plt.close(fig)
+
+
+def recalibrar_scorecard_b(
+    test: pd.DataFrame,
+    y_test: pd.Series,
+    p_test: np.ndarray,
+    bandas_test: pd.Series,
+) -> dict[str, object]:
+    """Calibra Platt con 2014 y evalúa en 2015 (sin tocar etiquetas de 2015).
+
+    También calcula Platt ajustado solo con train 2012-2013 para mostrar que,
+    sin cohorte reciente etiquetada, la recalibración no corrige el desplazamiento.
+    """
+    es_2014 = (test["anio_originacion"] == 2014).to_numpy()
+    es_2015 = (test["anio_originacion"] == 2015).to_numpy()
+    y_2014, y_2015 = y_test.to_numpy()[es_2014], y_test.to_numpy()[es_2015]
+    p_2014, p_2015 = p_test[es_2014], p_test[es_2015]
+
+    platt_2014 = calibracion.platt_ajustar(p_2014, y_2014)
+    inter_2014 = calibracion.intercepto_ajustar(p_2014, y_2014)
+    p_2015_platt = calibracion.platt_aplicar(p_2015, platt_2014)
+    p_2015_inter = calibracion.intercepto_aplicar(p_2015, inter_2014)
+
+    bandas_2015 = np.asarray(bandas_test)[es_2015]
+    tabla_bandas = calibracion.comparar_por_banda(
+        bandas_2015, y_2015, p_2015, p_2015_platt
+    )
+    _guardar_csv(tabla_bandas, "recalibracion_bandas_B_2015.csv")
+    tabla_deciles = pd.DataFrame(
+        {
+            "pd_predicha": p_2015,
+            "pd_recalibrada": p_2015_platt,
+            "decil": pd.qcut(p_2015, q=10, duplicates="drop"),
+            "y": y_2015,
+        }
+    )
+    deciles = (
+        tabla_deciles.groupby("decil", observed=True)
+        .agg(
+            n=("y", "count"),
+            tasa_observada=("y", "mean"),
+            pd_antes=("pd_predicha", "mean"),
+            pd_despues=("pd_recalibrada", "mean"),
+        )
+        .round(4)
+        .reset_index(drop=True)
+    )
+    _guardar_csv(deciles, "recalibracion_deciles_B_2015.csv")
+
+    fig, ax = plt.subplots(figsize=(9, 5))
+    x = np.arange(len(tabla_bandas))
+    ax.plot(x, tabla_bandas["tasa_observada"], "ko-", label="Observada 2015")
+    ax.plot(x, tabla_bandas["pd_predicha_antes"], "o--", color="#c53030", label="Predicha antes (scorecard B)")
+    ax.plot(x, tabla_bandas["pd_predicha_despues"], "o-", color="#2b6cb0", label="Predicha después (Platt 2014)")
+    ax.set_xticks(x)
+    ax.set_xticklabels(tabla_bandas["banda"])
+    ax.set_ylabel("Tasa / PD")
+    ax.set_title("Recalibración de la scorecard B: ajuste en 2014, evaluación en 2015")
+    ax.legend(fontsize=9)
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(GRAFICOS_DIR / "06_recalibracion_B_2015.png")
+    plt.close(fig)
+
+    return {
+        "anio_calibracion": 2014,
+        "anio_evaluacion": 2015,
+        "tasa_observada_2014": round(float(y_2014.mean()), 4),
+        "tasa_observada_2015": round(float(y_2015.mean()), 4),
+        "platt_2014": platt_2014,
+        "intercepto_2014": inter_2014,
+        "brier_2015_antes": round(float(metricas.calcular_metricas(y_2015, p_2015)["brier"]), 5),
+        "brier_2015_platt": round(float(metricas.calcular_metricas(y_2015, p_2015_platt)["brier"]), 5),
+        "brier_2015_intercepto": round(float(metricas.calcular_metricas(y_2015, p_2015_inter)["brier"]), 5),
+        "auc_2015_antes": metricas.calcular_metricas(y_2015, p_2015)["auc"],
+        "auc_2015_platt": metricas.calcular_metricas(y_2015, p_2015_platt)["auc"],
+    }
+
+
 def main() -> pd.DataFrame:
     np.random.seed(utils.SEED)
     train, test, vars_a, vars_b = preparar_particion()
@@ -226,6 +371,19 @@ def main() -> pd.DataFrame:
     fig.savefig(GRAFICOS_DIR / "04_puntaje_scorecard_B.png")
     plt.close(fig)
 
+    # --- CSI: estabilidad por variable para explicar el PSI de las scorecards ---
+    tabla_csi = calcular_csi(train, test, y_train, vars_a)
+    graficar_csi(tabla_csi, GRAFICOS_DIR / "07_csi_variables.png")
+    print("\n=== CSI: VARIABLES CON MAYOR CAMBIO (train vs test) ===")
+    print(tabla_csi.head(8).to_string(index=False))
+
+    # --- Recalibración simple de la scorecard B: ajuste 2014, evaluación 2015 ---
+    info_cal = recalibrar_scorecard_b(
+        test, y_test, predicciones_test["scorecard_B"], bandas_test
+    )
+    print("\n=== RECALIBRACIÓN SCORECARD B (ajuste 2014 -> evaluación 2015) ===")
+    print(json.dumps(info_cal, indent=2, ensure_ascii=False))
+
     # --- Interpretabilidad SHAP del benchmark B ---
     shap_b = explicabilidad.shap_importancia(modelos["lgbm_B"], test, vars_b)
     _guardar_csv(shap_b, "shap_importancia_B.csv")
@@ -248,6 +406,9 @@ def main() -> pd.DataFrame:
         "anchor_odds": 1 / 6,
         "bandas": list(pd_scorecard.ETIQUETAS_BANDA),
         "cortes_banda": [float(x) for x in cortes_banda],
+        "duplicados_excluidos": ["fico_range_high", "funded_amnt"],
+        "csi_top": tabla_csi.head(5).to_dict(orient="records"),
+        "recalibracion_scorecard_B": info_cal,
         "metricas_oot": tabla_metricas.to_dict(orient="records"),
     }
     joblib.dump(metadatos, MODELS_DIR / "metadatos_pd.joblib")

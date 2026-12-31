@@ -34,7 +34,7 @@ ESTADOS_NO_FINALES: tuple[str, ...] = (
 VARIABLES_FUGA: tuple[str, ...] = datos.COLUMNAS_EX_POST
 
 # Exclusiones adicionales del conjunto de predictoras de PD (no son fuga,
-# pero sí identificadores, variables de tiempo o proxies geográficos).
+# pero sí identificadores, variables de tiempo, proxies geográficos o duplicados).
 VARIABLES_NO_PREDICTORAS: dict[str, str] = {
     "id": "Identificador único; no tiene contenido predictivo y permite memorizar filas.",
     "issue_d": "Mes-año crudo de originación; se reemplazó por issue_date en el Parquet.",
@@ -44,6 +44,10 @@ VARIABLES_NO_PREDICTORAS: dict[str, str] = {
     "fecha_vencimiento": "Derivada de la fecha de originación y el plazo, no es un atributo del cliente.",
     "addr_state": "Estado de EE. UU.: proxy burdo de zona geográfica; riesgo de sesgo/disparidad regional.",
     "loan_status": "Resultado final: es la etiqueta objetivo, no una predictor.",
+    # Pares casi duplicados: conservamos la variable más limpia del lado del
+    # solicitante para no repartir el peso entre dos columnas correlacionadas.
+    "fico_range_high": "Casi idéntica a `fico_range_low` (mismo buró, rango desplazado); se conserva fico_range_low.",
+    "funded_amnt": "Cantidad final financiada por LC (decisión de la entidad); se conserva `loan_amnt`, solicitada por el cliente.",
 }
 
 VARIABLES_PERMITIDAS_PD: tuple[str, ...] = tuple(
